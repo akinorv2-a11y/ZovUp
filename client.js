@@ -3,6 +3,7 @@ let view = 'cases', cid = null, busy = false;
 let upS = [], upB = 0, upT = null;
 let fx = 0, bv = 0;
 let soundEnabled = true, audioContext = null, soundWarningShown = false;
+const animationDataCache = new Map();
 
 const me = () => DB.user;
 const allC = () => DB.cases;
@@ -33,6 +34,48 @@ async function api(path, body) {
 function applyState(data) {
   DB.user = data.user;
   DB.cases = data.cases;
+  if (Array.isArray(data.gifts)) G = data.gifts;
+}
+
+function initCustomAnimations(root = document) {
+  for (const element of root.querySelectorAll('.tgsticker[data-tgs]')) {
+    if (element.dataset.loading) continue;
+    element.dataset.loading = 'true';
+    const url = element.dataset.tgs;
+    if (!animationDataCache.has(url)) {
+      animationDataCache.set(url, fetch(url, { credentials: 'same-origin' }).then(response => {
+        if (!response.ok) throw new Error(`Не удалось загрузить анимацию (${response.status})`);
+        if (!window.DecompressionStream) throw new Error('Браузер не поддерживает TGS-анимации');
+        return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json();
+      }));
+    }
+    animationDataCache.get(url).then(animationData => {
+      if (!element.isConnected) return;
+      if (!window.lottie) throw new Error('Не удалось загрузить проигрыватель анимаций');
+      element.textContent = '';
+      element.player = window.lottie.loadAnimation({
+        container: element,
+        renderer: 'svg',
+        loop: true,
+        autoplay: true,
+        animationData: JSON.parse(JSON.stringify(animationData)),
+      });
+    }).catch(error => {
+      console.error('Could not render Telegram gift animation:', error);
+      element.textContent = '🎁';
+      if (!element.dataset.errorShown) {
+        element.dataset.errorShown = 'true';
+        toast('Не удалось загрузить анимацию подарка');
+      }
+    });
+  }
+}
+
+function stopCustomAnimations(root) {
+  for (const element of root.querySelectorAll('.tgsticker')) {
+    element.player?.destroy();
+    delete element.player;
+  }
 }
 
 async function refreshState() {
@@ -110,8 +153,8 @@ function pc(probability) {
   return (text.includes('.') ? text.replace(/\.?0+$/, '') : text) + '%';
 }
 
-function card(gift, extra = '', classes = '') {
-  return `<div class="it r${rar(gift.v)} ${classes}"><div class="e">${ic(gift.id)}</div><div class="n">${gift.n}</div><div class="v">★ ${fmt(gift.v)}</div>${extra}</div>`;
+function card(gift, extra = '', classes = '', animate = true) {
+  return `<div class="it r${rar(gift.v)} ${classes}"><div class="e">${ic(gift.id, undefined, animate)}</div><div class="n">${esc(gift.n)}</div><div class="v">★ ${fmt(gift.v)}</div>${extra}</div>`;
 }
 
 function pulse() {
@@ -175,13 +218,14 @@ async function go(nextView, id) {
 }
 
 function render() {
+  stopCustomAnimations($('#app'));
   if (!me()) {
     $('#app').innerHTML = telegramOnlyV();
     return;
   }
   if (view === 'adm' && !me().a) view = 'cases';
   const user = me();
-  const tabs = [['cases', 'Кейсы'], ['up', 'Апгрейдер'], ['inv', 'Инвентарь'], ['prof', 'Профиль']];
+  const tabs = [['cases', 'Кейсы'], ['up', 'Апгрейдер'], ['inv', 'Инвентарь'], ['prof', 'Профиль'], ['promo', 'Промокод']];
   if (user.a) tabs.push(['adm', 'Админ']);
   const selectedTab = view === 'case' ? 'cases' : view;
   let html = `<header><b class="lg">ZovUp</b><nav>${tabs.map(([id, title]) => `<button class="${id === selectedTab ? 'on' : ''}" onclick="go('${id}')">${title}</button>`).join('')}</nav><div class="bl">★ <span id="bal">${fmt(user.b)}</span></div><button type="button" aria-pressed="${soundEnabled}" onclick="toggleSound()">${soundEnabled ? '🔊 Звук' : '🔇 Звук'}</button></header>`;
@@ -189,11 +233,13 @@ function render() {
     : view === 'case' ? caseV()
       : view === 'up' ? upV()
         : view === 'inv' ? invV()
-          : view === 'prof' ? profV() : admV();
+          : view === 'prof' ? profV()
+            : view === 'promo' ? promoV() : admV();
   html += `<div class="${fx ? 'vw' : ''}">${page}</div>`;
   fx = 0;
   bv = user.b;
   $('#app').innerHTML = html;
+  initCustomAnimations($('#app'));
 }
 
 function telegramOnlyV(message = 'Откройте ZovUp через Telegram-бота. Логин и пароль не нужны.') {
@@ -245,7 +291,7 @@ async function openC(id) {
   track.style.transition = 'none';
   track.style.transform = 'translateX(0)';
   track.innerHTML = [...Array(46)].map((_, index) =>
-    card(index === winnerIndex ? gift : gm(box.items[index % box.items.length][0]))).join('');
+    card(index === winnerIndex ? gift : gm(box.items[index % box.items.length][0]), '', '', false)).join('');
   void track.offsetWidth;
   const trackWidth = track.parentElement.clientWidth;
   const offset = winnerIndex * 116 + 58 - trackWidth / 2 + (Math.random() * 70 - 35);
@@ -263,12 +309,14 @@ async function openC(id) {
 function modal(gift, price, message) {
   const overlay = document.createElement('div');
   overlay.className = 'ov';
-  overlay.innerHTML = `<div class="md r${rar(gift.v)}"><div class="rays"></div><h3 style="margin:0 0 6px">${message || 'Вам выпало'}</h3><div class="e">${ic(gift.id)}</div><b>${gift.n}</b><div class="v" style="color:var(--gd);margin:6px 0 16px">★ ${fmt(gift.v)}</div><div class="row" style="justify-content:center"><button class="pri" id="mk">Забрать</button>${message && message.startsWith('Не') ? '' : '<button id="ms">Продать</button>'}</div></div>`;
+  overlay.innerHTML = `<div class="md r${rar(gift.v)}"><div class="rays"></div><h3 style="margin:0 0 6px">${esc(message || 'Вам выпало')}</h3><div class="e">${ic(gift.id, 128)}</div><b>${esc(gift.n)}</b><div class="v" style="color:var(--gd);margin:6px 0 16px">★ ${fmt(gift.v)}</div><div class="row" style="justify-content:center"><button class="pri" id="mk">Забрать</button>${message && message.startsWith('Не') ? '' : '<button id="ms">Продать</button>'}</div></div>`;
   document.body.appendChild(overlay);
+  initCustomAnimations(overlay);
   if (gift.v >= 100 || gift.v > price) boom();
-  $('#mk').onclick = () => { overlay.remove(); render(); };
+  $('#mk').onclick = () => { stopCustomAnimations(overlay); overlay.remove(); render(); };
   const sellButton = $('#ms');
   if (sellButton) sellButton.onclick = async () => {
+    stopCustomAnimations(overlay);
     overlay.remove();
     await sell(gift.id);
   };
@@ -413,7 +461,8 @@ function lose(ids, amount, cashback) {
   overlay.className = 'ov';
   overlay.innerHTML = `<div class="md r0 lost"><div class="rays"></div><h3 style="margin:0">Не повезло</h3><div class="burn">${ids.map(id => ic(id, 64)).join('')}</div><p style="margin:4px 0 8px">Сгорело на ★ ${fmt(amount)}</p>${cashback ? `<div class="cb">Кешбек 2%: +★ ${fmt(cashback)}</div><br>` : ''}<button class="pri" id="mk">Понятно</button></div>`;
   document.body.appendChild(overlay);
-  $('#mk').onclick = () => { overlay.remove(); render(); };
+  initCustomAnimations(overlay);
+  $('#mk').onclick = () => { stopCustomAnimations(overlay); overlay.remove(); render(); };
 }
 
 function profV() {
@@ -423,6 +472,10 @@ function profV() {
 <div class="avs row" style="margin-top:12px">${['🦊', '🐸', '🐼', '🦁', '👾', '🤖', '🐯', '🦄'].map(avatar => `<button onclick="setAv('${avatar}')">${avatar}</button>`).join('')}</div></div>
 <div class="pnl"><b>Статистика</b><p class="mu">Баланс: ★ ${fmt(user.b)}<br>Открыто кейсов: ${user.op}<br>Удачных апгрейдов: ${user.uw}<br>Кешбек получено: ★ ${fmt(user.cb || 0)}<br>Предметов: ${user.inv.length}</p><p class="mu">Telegram ID: ${esc(user.telegramId)}</p></div>
 <div class="pnl row"><button class="dng" onclick="logout()">Закрыть приложение</button></div>`;
+}
+
+function promoV() {
+  return `<h2>Промокод</h2><div class="pnl"><p class="mu">Активируйте одноразовый промокод. Он предназначен для аккаунта @pudw_pudw.</p><form class="two" onsubmit="event.preventDefault();redeemPromo()"><div><label for="promoCode">Код</label><input id="promoCode" type="text" maxlength="128" autocomplete="off" placeholder="Введите промокод"></div><div style="display:flex;align-items:end"><button id="promoSubmit" class="pri" type="submit" style="width:100%">Активировать</button></div></form></div>`;
 }
 
 async function setAv(avatar) {
@@ -443,8 +496,9 @@ function admV() {
   return `<h2>Админ-панель</h2><div class="pnl"><b>Аккаунты (${accounts.length})</b><label>Поиск аккаунта</label><input id="accountSearch" placeholder="Имя / Telegram" oninput="filterAccounts()"><div class="account-table-wrap"><table class="account-table" style="width:100%;border-collapse:collapse;min-width:760px;margin-top:8px"><thead><tr><th align="left">Аккаунт</th><th align="left">Баланс</th><th align="left">Предметы</th><th align="left">Кейсы</th><th align="left">Роль</th><th align="left">Операции</th></tr></thead><tbody id="accountRows">${accountRows(accounts)}</tbody></table></div></div>
 <div class="pnl"><b>Создать свой кейс</b><div class="two"><div><label>Название</label><input id="cn" maxlength="24" placeholder="Мой кейс"></div><div><label>Цена в ★</label><input id="cp" type="number" min="1" value="100"></div></div>
 <label>Цвет коробки</label><select id="ce">${[['Оранжевый', 35], ['Красный', 350], ['Синий', 215], ['Фиолетовый', 275], ['Зелёный', 140], ['Бирюзовый', 175]].map(([name, color]) => `<option value="${color}">${name}</option>`).join('')}</select>
-<label>Подарки и вес шанса (чем больше число, тем чаще выпадает)</label>${G.map(gift => `<div class="gr"><input type="checkbox" id="k_${gift.id}"><span style="flex:1;display:flex;align-items:center;gap:8px">${ic(gift.id, 26)} ${gift.n} <span class="mu">★ ${fmt(gift.v)}</span></span><input type="number" min="0.00001" step="any" id="w_${gift.id}" value="10"></div>`).join('')}
+<label>Подарки и вес шанса (чем больше число, тем чаще выпадает)</label>${G.map(gift => `<div class="gr"><input type="checkbox" id="k_${gift.id}"><span style="flex:1;display:flex;align-items:center;gap:8px">${ic(gift.id, 26)} ${esc(gift.n)} <span class="mu">★ ${fmt(gift.v)}</span></span><input type="number" min="0.00001" step="any" id="w_${gift.id}" value="10"></div>`).join('')}
 <button class="pri" style="margin-top:10px" onclick="mkCase()">Создать кейс</button></div>
+<div class="pnl"><b>Добавить Telegram-подарок</b><label>Ссылка на коллекционный подарок</label><input id="customGiftUrl" type="url" placeholder="https://t.me/nft/PlushPepe-1"><div class="two"><div><label>Стоимость в ★</label><input id="customGiftValue" type="number" min="1" max="1000000000" value="100"></div><div style="display:flex;align-items:end"><button class="pri" style="width:100%;margin-bottom:0" onclick="addCustomGift()">Добавить подарок</button></div></div><p class="mu">Добавленный подарок и его анимация станут доступны всем игрокам и появятся в списке выше.</p></div>
 <div class="pnl"><b>Свои кейсы</b>${DB.cases.filter(box => box.id !== 'start').length ? DB.cases.filter(box => box.id !== 'start').map(box => `<div class="gr"><span style="flex:1">${cbox(box, 24)} ${esc(box.name)} — ★ ${fmt(box.price)}</span><button class="dng" style="padding:6px 10px" onclick="delC('${esc(box.id)}')">Удалить</button></div>`).join('') : '<p class="mu">Пока нет своих кейсов.</p>'}</div>`;
 }
 
@@ -455,7 +509,7 @@ function accountRows(accounts) {
     return `<tr data-account-row data-username="${esc(`${account.username} ${accountLabel}`)}" style="border-top:1px solid var(--bd)">
 <td data-label="Аккаунт" style="padding:10px 6px">${account.avatar} ${esc(accountLabel)}</td><td data-label="Баланс">★ ${fmt(account.balance)}</td><td data-label="Предметы">${account.inventory_count}</td><td data-label="Кейсы">${account.opened} / ${account.upgrades_won}</td><td data-label="Роль">${account.is_admin ? 'Администратор' : 'Игрок'}</td>
 <td data-label="Операции" style="padding:8px 4px"><div class="row"><input id="stars_${index}" type="number" min="1" max="1000000000" value="1000" style="width:110px"><button onclick="grantStars(this.dataset.user,${index})" data-user="${esc(account.username)}">Зачислить ★</button>
-<select id="gift_${index}" style="width:150px">${G.map(gift => `<option value="${gift.id}">${gift.n}</option>`).join('')}</select><button onclick="grantGift(this.dataset.user,${index})" data-user="${esc(account.username)}">Подарок</button>
+<select id="gift_${index}" style="width:150px">${G.map(gift => `<option value="${gift.id}">${esc(gift.n)}</option>`).join('')}</select><button onclick="grantGift(this.dataset.user,${index})" data-user="${esc(account.username)}">Подарок</button>
 ${roleAction}</div></td></tr>`;
   }).join('');
 }
@@ -500,6 +554,25 @@ async function setAdmin(username, enabled) {
   );
 }
 
+async function redeemPromo() {
+  if (busy) return;
+  const code = $('#promoCode').value.trim();
+  if (!code) { toast('Введите промокод'); return; }
+  busy = true;
+  $('#promoSubmit').disabled = true;
+  try {
+    applyState(await api('/api/promo/redeem', { code }));
+    playSound('win');
+    toast('Промокод активирован — теперь ты администратор');
+  } catch (error) {
+    playSound('error');
+    toast(error.message);
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
 async function mkCase() {
   const name = $('#cn').value.trim();
   const price = Math.floor(Number($('#cp').value));
@@ -513,6 +586,26 @@ async function mkCase() {
     DB.accounts = (await api('/api/admin/accounts')).accounts;
     playSound('win');
     toast('Кейс создан — он на вкладке «Кейсы»');
+    render();
+  } catch (error) {
+    playSound('error');
+    toast(error.message);
+  }
+}
+
+async function addCustomGift() {
+  const url = $('#customGiftUrl').value.trim();
+  const value = Math.floor(Number($('#customGiftValue').value));
+  if (!url) { toast('Вставьте ссылку на подарок Telegram'); return; }
+  if (!Number.isSafeInteger(value) || value < 1 || value > 1_000_000_000) {
+    toast('Стоимость должна быть целым числом от 1 до 1000000000');
+    return;
+  }
+  try {
+    const result = await api('/api/admin/gifts', { url, value });
+    G.push(result.gift);
+    playSound('win');
+    toast('Подарок добавлен — он доступен всем игрокам');
     render();
   } catch (error) {
     playSound('error');

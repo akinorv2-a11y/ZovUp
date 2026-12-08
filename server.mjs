@@ -4,11 +4,14 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { gunzipSync } from 'node:zlib';
 
 const PORT = Number(process.env.PORT || 4174);
 const DB_PATH = resolve(process.env.ZOVUP_DB_PATH || 'data/zovup.sqlite');
 const SESSION_DAYS = 7;
 const MAX_STARS = 1_000_000_000;
+const MAX_TELEGRAM_PAGE_BYTES = 1_000_000;
+const MAX_GIFT_ANIMATION_BYTES = 2_000_000;
 const AVATARS = ['🦊', '🐸', '🐼', '🦁', '👾', '🤖', '🐯', '🦄'];
 const GIFTS = [
   { id: 'teddy', n: 'Мишка', v: 15 }, { id: 'heart', n: 'Сердце', v: 25 },
@@ -64,6 +67,24 @@ db.exec(`
     price INTEGER NOT NULL CHECK (price > 0),
     items TEXT NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS custom_gifts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    value INTEGER NOT NULL CHECK (value > 0),
+    source_url TEXT NOT NULL UNIQUE,
+    animation BLOB NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS app_config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS promo_codes (
+    code_hash TEXT PRIMARY KEY,
+    target_telegram_username TEXT NOT NULL,
+    redeemed_by TEXT REFERENCES users(username),
+    redeemed_at TEXT
+  );
   CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
@@ -73,6 +94,21 @@ db.exec(`
 `);
 db.prepare('INSERT OR IGNORE INTO cases (id, name, em, price, items) VALUES (?, ?, ?, ?, ?)')
   .run(DEFAULT_CASE.id, DEFAULT_CASE.name, DEFAULT_CASE.em, DEFAULT_CASE.price, JSON.stringify(DEFAULT_CASE.items));
+db.prepare(`
+  INSERT OR IGNORE INTO promo_codes (code_hash, target_telegram_username)
+  VALUES (?, 'pudw_pudw')
+`).run(createHash('sha256').update('adminlakikot').digest('hex'));
+
+function configuredAdminTelegramId() {
+  const environmentId = process.env.ZOVUP_ADMIN_TELEGRAM_ID?.trim();
+  if (environmentId && environmentId !== '0') return environmentId;
+  return db.prepare("SELECT value FROM app_config WHERE key = 'admin_telegram_id'").get()?.value || null;
+}
+
+function customGifts() {
+  return db.prepare('SELECT id, name, value FROM custom_gifts ORDER BY created_at, rowid').all()
+    .map(gift => ({ id: gift.id, n: gift.name, v: Number(gift.value), custom: true }));
+}
 
 function telegramUserFromInitData(initData) {
   const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -126,14 +162,19 @@ function telegramUserFromInitData(initData) {
 function upsertTelegramUser(telegramUser) {
   const telegramId = String(telegramUser.id);
   const username = `tg${BigInt(telegramId).toString(36)}`;
-  const adminTelegramId = process.env.ZOVUP_ADMIN_TELEGRAM_ID?.trim();
-  if (adminTelegramId && adminTelegramId !== '0' && !/^\d{1,20}$/.test(adminTelegramId)) {
-    throw new Error('ZOVUP_ADMIN_TELEGRAM_ID must contain a numeric Telegram user ID.');
-  }
-  const isAdmin = telegramId === adminTelegramId ? 1 : 0;
   const telegramUsername = typeof telegramUser.username === 'string'
     ? telegramUser.username.slice(0, 32)
     : null;
+  let adminTelegramId = configuredAdminTelegramId();
+  const configuredUsername = process.env.ZOVUP_ADMIN_TELEGRAM_USERNAME?.trim()
+    .replace(/^@/, '').toLowerCase();
+  if (!adminTelegramId && configuredUsername
+    && telegramUsername?.toLowerCase() === configuredUsername) {
+    db.prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES ('admin_telegram_id', ?)")
+      .run(telegramId);
+    adminTelegramId = configuredAdminTelegramId();
+  }
+  const isAdmin = telegramId === adminTelegramId ? 1 : 0;
   const displayName = [telegramUser.first_name, telegramUser.last_name]
     .filter(value => typeof value === 'string' && value.trim())
     .join(' ')
@@ -207,6 +248,7 @@ function userView(row) {
 function stateFor(session) {
   return {
     user: userView(db.prepare('SELECT * FROM users WHERE username = ?').get(session.username)),
+    gifts: [...GIFTS, ...customGifts()],
     cases: db.prepare('SELECT * FROM cases ORDER BY rowid').all().map(row => ({
       ...row,
       price: Number(row.price),
@@ -268,8 +310,109 @@ function currentUser(session) {
 
 function getGift(id) {
   const gift = GIFTS.find(item => item.id === id);
-  if (!gift) throw httpError(400, 'Неизвестный подарок');
-  return gift;
+  if (gift) return gift;
+  const customGift = db.prepare('SELECT id, name, value FROM custom_gifts WHERE id = ?').get(id);
+  if (!customGift) throw httpError(400, 'Неизвестный подарок');
+  return { id: customGift.id, n: customGift.name, v: Number(customGift.value), custom: true };
+}
+
+function htmlAttribute(tag, name) {
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = tag.match(new RegExp(`\\b${escapedName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
+  return (match?.[1] ?? match?.[2] ?? match?.[3] ?? '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>');
+}
+
+async function fetchBounded(url, maxBytes, label) {
+  let response;
+  try {
+    response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(10_000) });
+  } catch {
+    throw httpError(502, `Не удалось получить ${label}`);
+  }
+  if (!response.ok) throw httpError(502, `Telegram не вернул ${label}`);
+  const contentLength = Number(response.headers.get('content-length'));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw httpError(413, `${label} превышает допустимый размер`);
+  }
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const chunk of response.body) {
+      size += chunk.length;
+      if (size > maxBytes) {
+        throw httpError(413, `${label} превышает допустимый размер`);
+      }
+      chunks.push(chunk);
+    }
+  } catch (error) {
+    if (error.status) throw error;
+    throw httpError(502, `Не удалось загрузить ${label}`);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+async function importTelegramGift(urlValue) {
+  if (typeof urlValue !== 'string' || urlValue.length > 512) {
+    throw httpError(400, 'Вставьте ссылку на подарок Telegram');
+  }
+  let input;
+  try {
+    input = new URL(urlValue);
+  } catch {
+    throw httpError(400, 'Некорректная ссылка на подарок Telegram');
+  }
+  const slugMatch = input.protocol === 'https:' && input.hostname === 't.me'
+    && !input.username && !input.password && !input.search && !input.hash
+    ? input.pathname.match(/^\/nft\/([A-Za-z0-9_-]{1,128})\/?$/)
+    : null;
+  if (!slugMatch) {
+    throw httpError(400, 'Используйте ссылку вида https://t.me/nft/Название-123');
+  }
+  const sourceUrl = `https://t.me/nft/${slugMatch[1]}`;
+  if (db.prepare('SELECT 1 FROM custom_gifts WHERE source_url = ?').get(sourceUrl)) {
+    throw httpError(409, 'Этот подарок уже добавлен');
+  }
+
+  const page = (await fetchBounded(sourceUrl, MAX_TELEGRAM_PAGE_BYTES, 'страницу подарка')).toString('utf8');
+  const metaTags = page.match(/<meta\b[^>]*>/gi) || [];
+  const titleTag = metaTags.find(tag => htmlAttribute(tag, 'property').toLowerCase() === 'og:title');
+  const name = htmlAttribute(titleTag || '', 'content').trim().slice(0, 64);
+  const stickerSource = (page.match(/<source\b[^>]*>/gi) || []).find(tag =>
+    htmlAttribute(tag, 'type').toLowerCase() === 'application/x-tgsticker');
+  const animationUrl = htmlAttribute(stickerSource || '', 'srcset');
+  if (!name || !animationUrl) {
+    throw httpError(400, 'Не удалось найти коллекционную TGS-анимацию в ссылке Telegram');
+  }
+
+  let media;
+  try {
+    media = new URL(animationUrl);
+  } catch {
+    throw httpError(400, 'Telegram вернул некорректную ссылку на анимацию');
+  }
+  if (media.protocol !== 'https:' || !/^cdn\d+\.telesco\.pe$/.test(media.hostname)
+    || media.pathname !== '/file/sticker.tgs') {
+    throw httpError(400, 'Ссылка на анимацию не принадлежит Telegram');
+  }
+  const animation = await fetchBounded(media, MAX_GIFT_ANIMATION_BYTES, 'анимацию подарка');
+  if (animation.length < 2 || animation[0] !== 0x1f || animation[1] !== 0x8b) {
+    throw httpError(400, 'Telegram вернул неподдерживаемый формат анимации');
+  }
+  let animationData;
+  try {
+    animationData = JSON.parse(gunzipSync(animation, { maxOutputLength: 5_000_000 }).toString('utf8'));
+  } catch {
+    throw httpError(400, 'Telegram вернул некорректную TGS-анимацию');
+  }
+  if (!animationData || !Array.isArray(animationData.layers)) {
+    throw httpError(400, 'В ссылке Telegram нет корректной TGS-анимации');
+  }
+  return { name, sourceUrl, animation };
 }
 
 function transaction(action) {
@@ -323,6 +466,48 @@ async function handleApi(req, res, url) {
     const telegramUser = telegramUserFromInitData(body.initData);
     const username = upsertTelegramUser(telegramUser);
     return json(res, 200, stateFor({ username }), { 'Set-Cookie': sessionCookie(username) });
+  }
+
+  if (method === 'POST' && path === '/api/promo/redeem') {
+    requireUser(session);
+    const body = await readBody(req);
+    const code = typeof body.code === 'string' ? body.code.trim().toLowerCase() : '';
+    if (!code || code.length > 128) throw httpError(400, 'Введите промокод');
+    const codeHash = createHash('sha256').update(code).digest('hex');
+    const result = transaction(() => {
+      const promo = db.prepare('SELECT * FROM promo_codes WHERE code_hash = ?').get(codeHash);
+      if (!promo) throw httpError(400, 'Промокод не найден');
+      if (promo.redeemed_by) throw httpError(409, 'Промокод уже использован');
+      const user = currentUser(session);
+      if (user.telegram_username?.toLowerCase() !== promo.target_telegram_username) {
+        throw httpError(403, 'Этот промокод предназначен для другого Telegram-аккаунта');
+      }
+      if (user.is_admin) throw httpError(409, 'У вас уже есть права администратора');
+      if (!configuredAdminTelegramId()) {
+        db.prepare("INSERT OR IGNORE INTO app_config (key, value) VALUES ('admin_telegram_id', ?)")
+          .run(user.telegram_id);
+      }
+      db.prepare(`
+        UPDATE promo_codes SET redeemed_by = ?, redeemed_at = CURRENT_TIMESTAMP
+        WHERE code_hash = ? AND redeemed_by IS NULL
+      `).run(session.username, codeHash);
+      db.prepare('UPDATE users SET is_admin = 1 WHERE username = ?').run(session.username);
+      return stateFor(session);
+    });
+    return json(res, 200, result);
+  }
+
+  const giftAnimationMatch = path.match(/^\/api\/gifts\/([A-Za-z0-9_-]+)\/animation$/);
+  if (method === 'GET' && giftAnimationMatch) {
+    requireUser(session);
+    const gift = db.prepare('SELECT animation FROM custom_gifts WHERE id = ?').get(giftAnimationMatch[1]);
+    if (!gift) throw httpError(404, 'Анимация подарка не найдена');
+    res.writeHead(200, {
+      'Content-Type': 'application/gzip',
+      'Cache-Control': 'private, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    return res.end(gift.animation);
   }
 
   if (method === 'POST' && path === '/api/logout') {
@@ -468,7 +653,7 @@ async function handleApi(req, res, url) {
       if (typeof body.enabled !== 'boolean') {
         throw httpError(400, 'Не указано новое состояние прав администратора');
       }
-      if (!body.enabled && target.telegram_id === process.env.ZOVUP_ADMIN_TELEGRAM_ID) {
+      if (!body.enabled && target.telegram_id === configuredAdminTelegramId()) {
         throw httpError(400, 'Нельзя снять права с основного администратора');
       }
       if (!body.enabled) {
@@ -493,8 +678,8 @@ async function handleApi(req, res, url) {
     if (!Number.isSafeInteger(price) || price < 1 || price > MAX_STARS) {
       throw httpError(400, 'Цена кейса должна быть целым числом больше нуля');
     }
-    if (!Array.isArray(items) || !items.length || items.length > GIFTS.length) {
-      throw httpError(400, 'Выберите от одного до десяти подарков');
+    if (!Array.isArray(items) || !items.length || items.length > GIFTS.length + customGifts().length) {
+      throw httpError(400, 'Выберите хотя бы один допустимый подарок');
     }
     for (const item of items) {
       if (!Array.isArray(item) || item.length !== 2 || typeof item[0] !== 'string') {
@@ -509,6 +694,28 @@ async function handleApi(req, res, url) {
     db.prepare('INSERT INTO cases (id, name, em, price, items) VALUES (?, ?, ?, ?, ?)')
       .run(id, name, String(body.em || '35').slice(0, 8), price, JSON.stringify(items));
     return json(res, 201, { ...stateFor(session), ok: true });
+  }
+
+  if (method === 'POST' && path === '/api/admin/gifts') {
+    requireAdmin(session);
+    const body = await readBody(req);
+    if (!Number.isSafeInteger(body.value) || body.value < 1 || body.value > MAX_STARS) {
+      throw httpError(400, `Стоимость подарка должна быть целым числом от 1 до ${MAX_STARS}`);
+    }
+    const imported = await importTelegramGift(body.url);
+    const id = `gift_${randomBytes(12).toString('hex')}`;
+    try {
+      db.prepare(`
+        INSERT INTO custom_gifts (id, name, value, source_url, animation)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(id, imported.name, body.value, imported.sourceUrl, imported.animation);
+    } catch (error) {
+      if (error.code === 'ERR_SQLITE_CONSTRAINT_UNIQUE' || error.errcode === 2067) {
+        throw httpError(409, 'Этот подарок уже добавлен');
+      }
+      throw error;
+    }
+    return json(res, 201, { gift: { id, n: imported.name, v: body.value, custom: true } });
   }
 
   const deleteCaseMatch = path.match(/^\/api\/admin\/cases\/([^/]+)$/);
@@ -529,6 +736,7 @@ const staticFiles = new Map([
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/client.js', ['client.js', 'text/javascript; charset=utf-8']],
+  ['/lottie.min.js', ['node_modules/lottie-web/build/player/lottie.min.js', 'text/javascript; charset=utf-8']],
 ]);
 const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
 const publicAppUrl = process.env.RENDER_EXTERNAL_URL
@@ -649,8 +857,12 @@ const adminTelegramId = process.env.ZOVUP_ADMIN_TELEGRAM_ID?.trim();
 if (adminTelegramId && adminTelegramId !== '0' && !/^\d{1,20}$/.test(adminTelegramId)) {
   throw new Error('ZOVUP_ADMIN_TELEGRAM_ID must contain a numeric Telegram user ID.');
 }
-if (!adminTelegramId || adminTelegramId === '0') {
-  console.warn('No administrator configured. Set ZOVUP_ADMIN_TELEGRAM_ID in the environment.');
+const adminTelegramUsername = process.env.ZOVUP_ADMIN_TELEGRAM_USERNAME?.trim().replace(/^@/, '');
+if (adminTelegramUsername && !/^[A-Za-z0-9_]{5,32}$/.test(adminTelegramUsername)) {
+  throw new Error('ZOVUP_ADMIN_TELEGRAM_USERNAME must contain a valid Telegram username.');
+}
+if (!configuredAdminTelegramId() && !adminTelegramUsername) {
+  console.warn('No administrator configured. Set ZOVUP_ADMIN_TELEGRAM_ID or ZOVUP_ADMIN_TELEGRAM_USERNAME.');
 }
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`ZovUp is available at http://localhost:${PORT}`);

@@ -8,5 +8,8 @@
   },
   "engines": {
     "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "lottie-web": "^5.13.0"
   }
 }

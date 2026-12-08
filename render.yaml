@@ -11,5 +11,7 @@ services:
         sync: false
       - key: ZOVUP_ADMIN_TELEGRAM_ID
         value: "0"
+      - key: ZOVUP_ADMIN_TELEGRAM_USERNAME
+        value: pudw_pudw
       - key: ZOVUP_COOKIE_SECURE
         value: "true"

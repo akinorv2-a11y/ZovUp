@@ -11,12 +11,22 @@ Balances, gifts, and custom cases are stored in `data/zovup.sqlite`.
 2. In Render, set `TELEGRAM_BOT_TOKEN` to that token and redeploy.
 3. On startup, the server configures the Mini App menu button and a webhook
    that replies to `/start` with an **Играть** button.
-4. Open the bot and send `/start`. The profile shows your numeric Telegram ID.
-   Set `ZOVUP_ADMIN_TELEGRAM_ID` in Render to that ID, then redeploy.
+4. Open the bot and send `/start`. The Render configuration bootstraps
+   `@pudw_pudw` as the first administrator when that account opens the app.
+   Alternatively, set `ZOVUP_ADMIN_TELEGRAM_ID` in Render to a numeric
+   Telegram ID, then redeploy.
 
-The administrator is matched by numeric Telegram ID, not by a changeable
-Telegram username. Until `ZOVUP_ADMIN_TELEGRAM_ID` is set, users can play but
-there is no administrator. Do not send the bot token to anyone.
+Administrator access is ultimately matched by numeric Telegram ID, not by a
+changeable Telegram username. The configured username is bound to its verified
+Telegram ID on first login, so a later username change or reassignment cannot
+transfer admin access. Until that account first opens the app, users can play
+but there is no administrator. Do not send the bot token to anyone.
+
+Administrators can add Telegram collectible gifts by pasting a `t.me/nft/...`
+link and choosing its value in Stars. The gift's transparent TGS animation is
+saved with the shared case data and can then be added to any case for all users.
+A responsive **Промокод** tab is available on desktop and mobile; the one-time
+admin code can only be redeemed by the verified `@pudw_pudw` Telegram account.
 
 Opening the website outside Telegram shows instructions to launch it from the
 bot. The server verifies Telegram's signed Mini App data before creating a
@@ -25,8 +35,9 @@ old accounts and sessions; case definitions are retained.
 
 ## Run locally
 
-Use Node.js 22.13 or newer. Set `TELEGRAM_BOT_TOKEN` and, for an administrator,
-`ZOVUP_ADMIN_TELEGRAM_ID` in the environment, then run:
+Use Node.js 22.13 or newer. Set `TELEGRAM_BOT_TOKEN` and either
+`ZOVUP_ADMIN_TELEGRAM_ID` or `ZOVUP_ADMIN_TELEGRAM_USERNAME` in the environment,
+then run:
 
 ```sh
 npm start

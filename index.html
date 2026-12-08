@@ -38,7 +38,7 @@ nav{display:flex;gap:6px;flex:1;overflow-x:auto}nav button{background:none;borde
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(124px,1fr));gap:12px}
 .cg{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
 .it{background:radial-gradient(circle at 50% 35%,color-mix(in srgb,var(--rc) 42%,transparent),color-mix(in srgb,var(--rc) 6%,transparent) 78%),var(--pn2);border:2px solid color-mix(in srgb,var(--rc) 75%,transparent);border-radius:20px;padding:12px 8px 10px;text-align:center;position:relative;overflow:hidden;box-shadow:inset 0 -5px 0 var(--rc),0 8px 20px -10px var(--rc)}
-.it .e{height:64px;display:grid;place-items:center}.it .n{font-size:13px;font-weight:800}.it .v{color:var(--gd);font-size:13px;font-weight:800}.it small{color:var(--mu);display:block;margin-bottom:4px}
+.it .e{height:64px;display:grid;place-items:center}.tgsticker{display:inline-grid;place-items:center;overflow:hidden;vertical-align:middle}.it .e .tgsticker{width:60px;height:60px}.it .n{font-size:13px;font-weight:800}.it .v{color:var(--gd);font-size:13px;font-weight:800}.it small{color:var(--mu);display:block;margin-bottom:4px}
 .it .e svg{width:60px;height:60px;filter:drop-shadow(0 5px 6px #0006);animation:bob 3s ease-in-out infinite}.it:hover .e svg{animation-duration:.7s}
 .it::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 35%,#fff5 50%,transparent 65%);transform:translateX(-130%);animation:sh 4.5s infinite;pointer-events:none}
 @keyframes sh{55%,100%{transform:translateX(130%)}}@keyframes bob{50%{transform:translateY(-6px) rotate(2deg)}}
@@ -64,7 +64,7 @@ nav{display:flex;gap:6px;flex:1;overflow-x:auto}nav button{background:none;borde
 .ov{position:fixed;inset:0;background:#0009;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);z-index:50;display:grid;place-items:center;padding:16px}
 .md{position:relative;overflow:hidden;background:linear-gradient(180deg,#3d1b8a,#1c0b45);color:#fff;border:2px solid var(--rc,#ffd23f);border-radius:26px;padding:26px;text-align:center;max-width:350px;width:100%;box-shadow:0 0 50px -6px var(--rc,#ffd23f);animation:pop .5s cubic-bezier(.2,1.6,.4,1)}
 @keyframes pop{from{transform:scale(.3);opacity:0}}
-.md>*:not(.rays){position:relative}.md .e{display:grid;place-items:center}.md .e svg{width:128px;height:128px;animation:bob 2s infinite;filter:drop-shadow(0 8px 12px #000a)}
+.md>*:not(.rays){position:relative}.md .e{display:grid;place-items:center}.md .e svg{width:128px;height:128px;animation:bob 2s infinite;filter:drop-shadow(0 8px 12px #000a)}.md .e .tgsticker{width:128px;height:128px;filter:drop-shadow(0 8px 12px #000a)}
 .rays{position:absolute;inset:-70%;background:repeating-conic-gradient(var(--rc,#ffc94d) 0 8deg,transparent 8deg 20deg);opacity:.22;animation:spin 14s linear infinite;-webkit-mask-image:radial-gradient(circle,#000 8%,transparent 60%);mask-image:radial-gradient(circle,#000 8%,transparent 60%)}
 @keyframes spin{to{transform:rotate(360deg)}}
 .lost .burn{display:flex;justify-content:center;gap:6px;margin:10px 0}.lost .burn svg{filter:grayscale(1) brightness(.6);animation:shk .15s 6}
@@ -128,6 +128,7 @@ input,select{font-size:16px}
 <div id="app"></div><canvas id="cf"></canvas><div id="ts"></div>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <script src="/app.js"></script>
+<script src="/lottie.min.js"></script>
 <script src="/client.js"></script>
 </body>
 </html>
