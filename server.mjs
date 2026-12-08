@@ -1,16 +1,13 @@
-import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
-const scryptAsync = promisify(scrypt);
 const PORT = Number(process.env.PORT || 4174);
 const DB_PATH = resolve(process.env.ZOVUP_DB_PATH || 'data/zovup.sqlite');
 const SESSION_DAYS = 7;
-const PASSWORD_MIN_LENGTH = 8;
 const MAX_STARS = 1_000_000_000;
 const AVATARS = ['🦊', '🐸', '🐼', '🦁', '👾', '🤖', '🐯', '🦄'];
 const GIFTS = [
@@ -33,14 +30,23 @@ const DEFAULT_CASE = {
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
 const db = new DatabaseSync(DB_PATH);
+const usersTable = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
+if (usersTable) {
+  const columns = db.prepare('PRAGMA table_info(users)').all();
+  if (!columns.some(column => column.name === 'telegram_id')) {
+    db.exec('DROP TABLE IF EXISTS sessions; DROP TABLE users;');
+    console.log('Removed legacy password accounts for Telegram login.');
+  }
+}
 db.exec(`
   PRAGMA foreign_keys = ON;
   PRAGMA journal_mode = WAL;
   PRAGMA busy_timeout = 5000;
   CREATE TABLE IF NOT EXISTS users (
     username TEXT PRIMARY KEY,
-    password_hash TEXT NOT NULL,
-    password_salt TEXT NOT NULL,
+    telegram_id TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    telegram_username TEXT,
     avatar TEXT NOT NULL DEFAULT '🦊',
     balance INTEGER NOT NULL DEFAULT 1000 CHECK (balance >= 0),
     inventory TEXT NOT NULL DEFAULT '[]',
@@ -50,6 +56,7 @@ db.exec(`
     cashback INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
+  CREATE UNIQUE INDEX IF NOT EXISTS users_username_nocase_idx ON users(username COLLATE NOCASE);
   CREATE TABLE IF NOT EXISTS cases (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -67,60 +74,86 @@ db.exec(`
 db.prepare('INSERT OR IGNORE INTO cases (id, name, em, price, items) VALUES (?, ?, ?, ?, ?)')
   .run(DEFAULT_CASE.id, DEFAULT_CASE.name, DEFAULT_CASE.em, DEFAULT_CASE.price, JSON.stringify(DEFAULT_CASE.items));
 
-function passwordValid(password) {
-  return typeof password === 'string'
-    && password.length >= PASSWORD_MIN_LENGTH
-    && Buffer.byteLength(password, 'utf8') <= 128;
-}
-
-async function passwordRecord(password) {
-  const salt = randomBytes(16);
-  const hash = await scryptAsync(password, salt, 64, { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
-  return { salt: salt.toString('hex'), hash: Buffer.from(hash).toString('hex') };
-}
-
-async function verifyPassword(password, saltHex, hashHex) {
-  const salt = Buffer.from(saltHex, 'hex');
-  const expected = Buffer.from(hashHex, 'hex');
-  const actual = Buffer.from(await scryptAsync(password, salt, expected.length, {
-    N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024,
-  }));
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
-}
-
-function validUsername(username) {
-  return typeof username === 'string' && /^[\p{L}\p{N}_-]{3,16}$/u.test(username);
-}
-
-async function initializeAdmin() {
-  const username = process.env.ZOVUP_ADMIN_USERNAME;
-  const password = process.env.ZOVUP_ADMIN_PASSWORD;
-  if (!username && !password) return;
-  if (!validUsername(username)) {
-    throw new Error('ZOVUP_ADMIN_USERNAME must be 3–16 letters, numbers, underscores, or hyphens.');
+function telegramUserFromInitData(initData) {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN;
+  if (!botToken) throw httpError(503, 'Вход через Telegram ещё не настроен');
+  if (typeof initData !== 'string' || initData.length > 8192) {
+    throw httpError(400, 'Не удалось получить данные Telegram');
   }
-  if (!passwordValid(password)) {
-    throw new Error(`ZOVUP_ADMIN_PASSWORD must be ${PASSWORD_MIN_LENGTH}–128 bytes.`);
+
+  const params = new URLSearchParams(initData);
+  const hashes = params.getAll('hash');
+  const authDates = params.getAll('auth_date');
+  const users = params.getAll('user');
+  const entries = [...params.entries()];
+  if (hashes.length !== 1 || authDates.length !== 1 || users.length !== 1
+    || new Set(entries.map(([key]) => key)).size !== entries.length
+    || !/^[a-f0-9]{64}$/i.test(hashes[0])) {
+    throw httpError(401, 'Недействительные данные Telegram');
   }
-  const existing = db.prepare('SELECT is_admin FROM users WHERE username = ?').get(username);
+
+  const dataCheckString = entries
+    .filter(([key]) => key !== 'hash')
+    .sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)
+    .map(([key, value]) => `${key}=${value}`)
+    .join('\n');
+  const secretKey = createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const expectedHash = createHmac('sha256', secretKey).update(dataCheckString).digest();
+  const receivedHash = Buffer.from(hashes[0], 'hex');
+  if (!timingSafeEqual(expectedHash, receivedHash)) {
+    throw httpError(401, 'Недействительные данные Telegram');
+  }
+
+  const authDate = Number(authDates[0]);
+  const now = Math.floor(Date.now() / 1000);
+  if (!Number.isSafeInteger(authDate) || authDate > now + 30 || now - authDate > 86400) {
+    throw httpError(401, 'Данные Telegram устарели. Перезапустите приложение.');
+  }
+
+  let user;
+  try {
+    user = JSON.parse(users[0]);
+  } catch {
+    throw httpError(401, 'Недействительные данные Telegram');
+  }
+  if (!user || typeof user !== 'object' || Array.isArray(user)
+    || !Number.isSafeInteger(user.id) || user.id < 1) {
+    throw httpError(401, 'Недействительные данные Telegram');
+  }
+  return user;
+}
+
+function upsertTelegramUser(telegramUser) {
+  const telegramId = String(telegramUser.id);
+  const username = `tg${BigInt(telegramId).toString(36)}`;
+  const adminTelegramId = process.env.ZOVUP_ADMIN_TELEGRAM_ID?.trim();
+  if (adminTelegramId && adminTelegramId !== '0' && !/^\d{1,20}$/.test(adminTelegramId)) {
+    throw new Error('ZOVUP_ADMIN_TELEGRAM_ID must contain a numeric Telegram user ID.');
+  }
+  const isAdmin = telegramId === adminTelegramId ? 1 : 0;
+  const telegramUsername = typeof telegramUser.username === 'string'
+    ? telegramUser.username.slice(0, 32)
+    : null;
+  const displayName = [telegramUser.first_name, telegramUser.last_name]
+    .filter(value => typeof value === 'string' && value.trim())
+    .join(' ')
+    .trim()
+    .slice(0, 64) || `Telegram ${telegramId}`;
+  const existing = db.prepare('SELECT username FROM users WHERE telegram_id = ?').get(telegramId);
   if (existing) {
-    if (!existing.is_admin) {
-      const record = await passwordRecord(password);
-      db.prepare(`
-        UPDATE users
-        SET password_hash = ?, password_salt = ?, is_admin = 1
-        WHERE username = ?
-      `).run(record.hash, record.salt, username);
-      console.log(`Restored configured administrator account: ${username}`);
-    }
-    return;
+    db.prepare(`
+      UPDATE users
+      SET display_name = ?, telegram_username = ?, is_admin = MAX(is_admin, ?)
+      WHERE telegram_id = ?
+    `).run(displayName, telegramUsername, isAdmin, telegramId);
+    return existing.username;
   }
-  const record = await passwordRecord(password);
+
   db.prepare(`
-    INSERT INTO users (username, password_hash, password_salt, is_admin)
-    VALUES (?, ?, ?, 1)
-  `).run(username, record.hash, record.salt);
-  console.log(`Created initial administrator account: ${username}`);
+    INSERT INTO users (username, telegram_id, display_name, telegram_username, is_admin)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(username, telegramId, displayName, telegramUsername, isAdmin);
+  return username;
 }
 
 function json(res, status, value, headers = {}) {
@@ -146,8 +179,9 @@ function sessionFrom(req) {
   if (!token || !/^[a-f0-9]{64}$/.test(token)) return null;
   const tokenHash = createHash('sha256').update(token).digest('hex');
   const session = db.prepare(`
-    SELECT users.username, users.avatar, users.balance, users.inventory, users.is_admin,
-      users.opened, users.upgrades_won, users.cashback
+    SELECT users.username, users.telegram_id, users.display_name, users.telegram_username,
+      users.avatar, users.balance, users.inventory, users.is_admin, users.opened,
+      users.upgrades_won, users.cashback
     FROM sessions JOIN users ON users.username = sessions.username
     WHERE sessions.token_hash = ? AND sessions.expires_at > ?
   `).get(tokenHash, Date.now());
@@ -157,6 +191,9 @@ function sessionFrom(req) {
 function userView(row) {
   return {
     username: row.username,
+    name: row.display_name,
+    telegramUsername: row.telegram_username,
+    telegramId: row.telegram_id,
     av: row.avatar,
     b: row.balance,
     inv: JSON.parse(row.inventory),
@@ -266,22 +303,6 @@ function sessionCookie(username) {
   return cookieHeader(token);
 }
 
-const loginAttempts = new Map();
-function checkLoginLimit(ip) {
-  const now = Date.now();
-  const attempt = loginAttempts.get(ip);
-  if (attempt && attempt.until > now && attempt.count >= 10) {
-    throw httpError(429, 'Слишком много попыток. Попробуйте через минуту.');
-  }
-}
-function recordLoginFailure(ip) {
-  const now = Date.now();
-  const old = loginAttempts.get(ip);
-  loginAttempts.set(ip, old && old.until > now
-    ? { count: old.count + 1, until: old.until }
-    : { count: 1, until: now + 60000 });
-}
-
 async function handleApi(req, res, url) {
   const session = sessionFrom(req);
   const method = req.method;
@@ -297,46 +318,10 @@ async function handleApi(req, res, url) {
     return json(res, 200, stateFor(requireUser(session)));
   }
 
-  if (method === 'POST' && path === '/api/register') {
+  if (method === 'POST' && path === '/api/telegram/auth') {
     const body = await readBody(req);
-    const username = typeof body.username === 'string' ? body.username.trim() : '';
-    if (!validUsername(username)) throw httpError(400, 'Логин: 3–16 букв, цифр, дефисов или подчёркиваний');
-    if (!passwordValid(body.password)) throw httpError(400, `Пароль: минимум ${PASSWORD_MIN_LENGTH} символов`);
-    const record = await passwordRecord(body.password);
-    try {
-      db.prepare(`
-        INSERT INTO users (username, password_hash, password_salt)
-        VALUES (?, ?, ?)
-      `).run(username, record.hash, record.salt);
-    } catch (error) {
-      if (String(error.message).includes('UNIQUE constraint failed')) {
-        throw httpError(409, 'Такой логин уже занят');
-      }
-      throw error;
-    }
-    return json(res, 201, stateFor({ username }), { 'Set-Cookie': sessionCookie(username) });
-  }
-
-  if (method === 'POST' && path === '/api/login') {
-    const body = await readBody(req);
-    const username = typeof body.username === 'string' ? body.username.trim() : '';
-    const password = typeof body.password === 'string' ? body.password : '';
-    const ip = req.socket.remoteAddress || 'unknown';
-    checkLoginLimit(ip);
-    if (Buffer.byteLength(password, 'utf8') > 128) {
-      recordLoginFailure(ip);
-      throw httpError(401, 'Неверный логин или пароль');
-    }
-    const row = db.prepare('SELECT username, password_hash, password_salt FROM users WHERE username = ?')
-      .get(username);
-    const valid = row
-      ? await verifyPassword(password, row.password_salt, row.password_hash)
-      : await verifyPassword(password, '00112233445566778899aabbccddeeff', '00'.repeat(64));
-    if (!row || !valid) {
-      recordLoginFailure(ip);
-      throw httpError(401, 'Неверный логин или пароль');
-    }
-    loginAttempts.delete(ip);
+    const telegramUser = telegramUserFromInitData(body.initData);
+    const username = upsertTelegramUser(telegramUser);
     return json(res, 200, stateFor({ username }), { 'Set-Cookie': sessionCookie(username) });
   }
 
@@ -351,24 +336,6 @@ async function handleApi(req, res, url) {
     if (!AVATARS.includes(body.avatar)) throw httpError(400, 'Неизвестный аватар');
     db.prepare('UPDATE users SET avatar = ? WHERE username = ?').run(body.avatar, session.username);
     return json(res, 200, stateFor(session));
-  }
-
-  if (method === 'POST' && path === '/api/profile/password') {
-    requireUser(session);
-    const body = await readBody(req);
-    if (!passwordValid(body.newPassword)) {
-      throw httpError(400, `Новый пароль: минимум ${PASSWORD_MIN_LENGTH} символов`);
-    }
-    const user = currentUser(session);
-    if (!await verifyPassword(body.currentPassword || '', user.password_salt, user.password_hash)) {
-      throw httpError(401, 'Текущий пароль указан неверно');
-    }
-    const record = await passwordRecord(body.newPassword);
-    db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE username = ?')
-      .run(record.hash, record.salt, session.username);
-    db.prepare('DELETE FROM sessions WHERE username = ? AND token_hash != ?')
-      .run(session.username, session.tokenHash);
-    return json(res, 200, { ok: true });
   }
 
   if (method === 'POST' && path === '/api/cases/open') {
@@ -461,7 +428,7 @@ async function handleApi(req, res, url) {
   if (method === 'GET' && path === '/api/admin/accounts') {
     requireAdmin(session);
     const accounts = db.prepare(`
-      SELECT username, avatar, balance, is_admin, opened, upgrades_won, cashback,
+      SELECT username, display_name, telegram_username, avatar, balance, is_admin, opened, upgrades_won, cashback,
         json_array_length(inventory) AS inventory_count, created_at
       FROM users ORDER BY username COLLATE NOCASE
     `).all();
@@ -471,12 +438,12 @@ async function handleApi(req, res, url) {
     })) });
   }
 
-  const adminAccountMatch = path.match(/^\/api\/admin\/accounts\/([^/]+)\/(stars|gift|password|admin)$/);
+  const adminAccountMatch = path.match(/^\/api\/admin\/accounts\/([^/]+)\/(stars|gift|admin)$/);
   if (method === 'POST' && adminAccountMatch) {
     requireAdmin(session);
     const targetName = decodeURIComponent(adminAccountMatch[1]);
     const action = adminAccountMatch[2];
-    if (targetName === session.username && ['password', 'admin'].includes(action)) {
+    if (targetName === session.username && action === 'admin') {
       throw httpError(400, 'Для этой операции выберите другой аккаунт');
     }
     const body = await readBody(req);
@@ -497,21 +464,11 @@ async function handleApi(req, res, url) {
       inventory.push(gift.id);
       db.prepare('UPDATE users SET inventory = ? WHERE username = ?')
         .run(JSON.stringify(inventory), targetName);
-    } else if (action === 'password') {
-      if (!passwordValid(body.newPassword)) {
-        throw httpError(400, `Пароль: минимум ${PASSWORD_MIN_LENGTH} символов`);
-      }
-      const record = await passwordRecord(body.newPassword);
-      transaction(() => {
-        db.prepare('UPDATE users SET password_hash = ?, password_salt = ? WHERE username = ?')
-          .run(record.hash, record.salt, targetName);
-        db.prepare('DELETE FROM sessions WHERE username = ?').run(targetName);
-      });
     } else {
       if (typeof body.enabled !== 'boolean') {
         throw httpError(400, 'Не указано новое состояние прав администратора');
       }
-      if (!body.enabled && targetName === process.env.ZOVUP_ADMIN_USERNAME) {
+      if (!body.enabled && target.telegram_id === process.env.ZOVUP_ADMIN_TELEGRAM_ID) {
         throw httpError(400, 'Нельзя снять права с основного администратора');
       }
       if (!body.enabled) {
@@ -607,9 +564,12 @@ const server = createServer(async (req, res) => {
   }
 });
 
-await initializeAdmin();
-if (!db.prepare('SELECT 1 FROM users WHERE is_admin = 1 LIMIT 1').get()) {
-  console.warn('No administrator configured. Set ZOVUP_ADMIN_USERNAME and ZOVUP_ADMIN_PASSWORD before first startup.');
+const adminTelegramId = process.env.ZOVUP_ADMIN_TELEGRAM_ID?.trim();
+if (adminTelegramId && adminTelegramId !== '0' && !/^\d{1,20}$/.test(adminTelegramId)) {
+  throw new Error('ZOVUP_ADMIN_TELEGRAM_ID must contain a numeric Telegram user ID.');
+}
+if (!adminTelegramId || adminTelegramId === '0') {
+  console.warn('No administrator configured. Set ZOVUP_ADMIN_TELEGRAM_ID in the environment.');
 }
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`ZovUp is available at http://localhost:${PORT}`);

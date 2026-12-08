@@ -1,5 +1,5 @@
 let DB = { user: null, cases: [], accounts: [] };
-let view = 'cases', cid = null, busy = false, mode = 'login', err = '';
+let view = 'cases', cid = null, busy = false;
 let upS = [], upB = 0, upT = null;
 let fx = 0, bv = 0;
 let soundEnabled = true, audioContext = null, soundWarningShown = false;
@@ -176,7 +176,7 @@ async function go(nextView, id) {
 
 function render() {
   if (!me()) {
-    $('#app').innerHTML = authV();
+    $('#app').innerHTML = telegramOnlyV();
     return;
   }
   if (view === 'adm' && !me().a) view = 'cases';
@@ -196,46 +196,8 @@ function render() {
   $('#app').innerHTML = html;
 }
 
-function authV() {
-  return `<div class="pnl auth"><div class="row" style="justify-content:space-between"><h1 class="lg" style="font-size:32px">ZovUp</h1><button type="button" aria-pressed="${soundEnabled}" onclick="toggleSound()">${soundEnabled ? '🔊 Звук' : '🔇 Звук'}</button></div><p class="mu">Кейсы и апгрейдер с подарками за виртуальные звёзды. Настоящих денег здесь нет.</p>
-<div class="tabs"><button class="${mode === 'login' ? 'on' : ''}" onclick="mode='login';err='';render()">Вход</button><button class="${mode === 'reg' ? 'on' : ''}" onclick="mode='reg';err='';render()">Регистрация</button></div>
-<label>Логин</label><input id="lu" maxlength="16" autocomplete="username"><label>Пароль</label><input id="lp" type="password" autocomplete="${mode === 'reg' ? 'new-password' : 'current-password'}">
-${mode === 'reg' ? '<label>Повторите пароль</label><input id="lp2" type="password" autocomplete="new-password">' : ''}
-<div class="err">${esc(err)}</div><button class="pri" style="width:100%;margin-top:6px" onclick="auth()">${mode === 'reg' ? 'Создать аккаунт' : 'Войти'}</button></div>`;
-}
-
-async function auth() {
-  const username = $('#lu').value.trim(), password = $('#lp').value;
-  if (!/^[\p{L}\p{N}_-]{3,16}$/u.test(username)) {
-    err = 'Логин: от 3 до 16 букв, цифр, дефисов или подчёркиваний';
-    return renderAuthWithValues(username, password);
-  }
-  if (password.length < 8) {
-    err = 'Пароль: минимум 8 символов';
-    return renderAuthWithValues(username, password);
-  }
-  if (mode === 'reg' && $('#lp2').value !== password) {
-    err = 'Пароли не совпадают';
-    return renderAuthWithValues(username, password);
-  }
-  try {
-    applyState(await api(mode === 'reg' ? '/api/register' : '/api/login', { username, password }));
-    err = '';
-    view = 'cases';
-    render();
-    playSound('win');
-    toast(mode === 'reg' ? 'Добро пожаловать! Начислено ★ 1 000' : `С возвращением, ${username}`);
-  } catch (error) {
-    playSound('error');
-    err = error.message;
-    renderAuthWithValues(username, password);
-  }
-}
-
-function renderAuthWithValues(username, password) {
-  render();
-  $('#lu').value = username;
-  $('#lp').value = password;
+function telegramOnlyV(message = 'Откройте ZovUp через Telegram-бота. Логин и пароль не нужны.') {
+  return `<div class="pnl auth"><h1 class="lg" style="font-size:32px">ZovUp</h1><p class="mu">${esc(message)}</p></div>`;
 }
 
 function casesV() {
@@ -268,8 +230,11 @@ async function openC(id) {
   } catch (error) {
     busy = false;
     toast(error.message);
-    if (error.status === 401) await endSession();
-    else await refreshState().catch(() => {});
+    if (error.status === 401) {
+      await init();
+      return;
+    }
+    await refreshState().catch(() => {});
     render();
     return;
   }
@@ -453,11 +418,11 @@ function lose(ids, amount, cashback) {
 
 function profV() {
   const user = me();
-  return `<h2>Профиль</h2><div class="pnl"><div class="row"><div class="av">${user.av}</div><div><b style="font-size:18px">${esc(user.username)}</b><div class="mu">${user.a ? 'Администратор' : 'Игрок'}</div></div></div>
+  const telegramName = user.telegramUsername ? `@${user.telegramUsername}` : `ID ${user.telegramId}`;
+  return `<h2>Профиль</h2><div class="pnl"><div class="row"><div class="av">${user.av}</div><div><b style="font-size:18px">${esc(user.name || user.username)}</b><div class="mu">${user.a ? 'Администратор' : 'Игрок'} · ${esc(telegramName)}</div></div></div>
 <div class="avs row" style="margin-top:12px">${['🦊', '🐸', '🐼', '🦁', '👾', '🤖', '🐯', '🦄'].map(avatar => `<button onclick="setAv('${avatar}')">${avatar}</button>`).join('')}</div></div>
-<div class="two"><div class="pnl"><b>Статистика</b><p class="mu">Баланс: ★ ${fmt(user.b)}<br>Открыто кейсов: ${user.op}<br>Удачных апгрейдов: ${user.uw}<br>Кешбек получено: ★ ${fmt(user.cb || 0)}<br>Предметов: ${user.inv.length}</p></div>
-<div class="pnl"><b>Сменить пароль</b><label>Текущий пароль</label><input id="cpw" type="password" autocomplete="current-password"><label>Новый пароль</label><input id="np" type="password" autocomplete="new-password"><button style="margin-top:8px" onclick="chPw()">Сохранить</button></div></div>
-<div class="pnl row"><button class="dng" onclick="logout()">Выйти</button></div>`;
+<div class="pnl"><b>Статистика</b><p class="mu">Баланс: ★ ${fmt(user.b)}<br>Открыто кейсов: ${user.op}<br>Удачных апгрейдов: ${user.uw}<br>Кешбек получено: ★ ${fmt(user.cb || 0)}<br>Предметов: ${user.inv.length}</p><p class="mu">Telegram ID: ${esc(user.telegramId)}</p></div>
+<div class="pnl row"><button class="dng" onclick="logout()">Закрыть приложение</button></div>`;
 }
 
 async function setAv(avatar) {
@@ -469,39 +434,13 @@ async function setAv(avatar) {
   }
 }
 
-async function chPw() {
-  const currentPassword = $('#cpw').value, newPassword = $('#np').value;
-  if (newPassword.length < 8) { toast('Пароль: минимум 8 символов'); return; }
-  try {
-    await api('/api/profile/password', { currentPassword, newPassword });
-    toast('Пароль изменён');
-    render();
-  } catch (error) {
-    toast(error.message);
-  }
-}
-
-async function logout() {
-  try {
-    await api('/api/logout', {});
-  } catch (error) {
-    toast(error.message);
-  }
-  await endSession();
-}
-
-async function endSession() {
-  DB.user = null;
-  DB.cases = [];
-  DB.accounts = [];
-  view = 'cases';
-  mode = 'login';
-  render();
+function logout() {
+  window.Telegram?.WebApp?.close();
 }
 
 function admV() {
   const accounts = DB.accounts || [];
-  return `<h2>Админ-панель</h2><div class="pnl"><b>Аккаунты (${accounts.length})</b><label>Поиск аккаунта</label><input id="accountSearch" placeholder="Логин" oninput="filterAccounts()"><div class="account-table-wrap"><table class="account-table" style="width:100%;border-collapse:collapse;min-width:760px;margin-top:8px"><thead><tr><th align="left">Аккаунт</th><th align="left">Баланс</th><th align="left">Предметы</th><th align="left">Кейсы</th><th align="left">Роль</th><th align="left">Операции</th></tr></thead><tbody id="accountRows">${accountRows(accounts)}</tbody></table></div></div>
+  return `<h2>Админ-панель</h2><div class="pnl"><b>Аккаунты (${accounts.length})</b><label>Поиск аккаунта</label><input id="accountSearch" placeholder="Имя / Telegram" oninput="filterAccounts()"><div class="account-table-wrap"><table class="account-table" style="width:100%;border-collapse:collapse;min-width:760px;margin-top:8px"><thead><tr><th align="left">Аккаунт</th><th align="left">Баланс</th><th align="left">Предметы</th><th align="left">Кейсы</th><th align="left">Роль</th><th align="left">Операции</th></tr></thead><tbody id="accountRows">${accountRows(accounts)}</tbody></table></div></div>
 <div class="pnl"><b>Создать свой кейс</b><div class="two"><div><label>Название</label><input id="cn" maxlength="24" placeholder="Мой кейс"></div><div><label>Цена в ★</label><input id="cp" type="number" min="1" value="100"></div></div>
 <label>Цвет коробки</label><select id="ce">${[['Оранжевый', 35], ['Красный', 350], ['Синий', 215], ['Фиолетовый', 275], ['Зелёный', 140], ['Бирюзовый', 175]].map(([name, color]) => `<option value="${color}">${name}</option>`).join('')}</select>
 <label>Подарки и вес шанса (чем больше число, тем чаще выпадает)</label>${G.map(gift => `<div class="gr"><input type="checkbox" id="k_${gift.id}"><span style="flex:1;display:flex;align-items:center;gap:8px">${ic(gift.id, 26)} ${gift.n} <span class="mu">★ ${fmt(gift.v)}</span></span><input type="number" min="0.00001" step="any" id="w_${gift.id}" value="10"></div>`).join('')}
@@ -512,11 +451,12 @@ function admV() {
 function accountRows(accounts) {
   return accounts.map((account, index) => {
     const roleAction = account.username === me().username ? '' : `<button onclick="setAdmin(this.dataset.user,${!account.is_admin})" data-user="${esc(account.username)}">${account.is_admin ? 'Снять админа' : 'Выдать админа'}</button>`;
-    return `<tr data-account-row data-username="${esc(account.username)}" style="border-top:1px solid var(--bd)">
-<td data-label="Аккаунт" style="padding:10px 6px">${account.avatar} ${esc(account.username)}</td><td data-label="Баланс">★ ${fmt(account.balance)}</td><td data-label="Предметы">${account.inventory_count}</td><td data-label="Кейсы">${account.opened} / ${account.upgrades_won}</td><td data-label="Роль">${account.is_admin ? 'Администратор' : 'Игрок'}</td>
+    const accountLabel = `${account.display_name || account.username}${account.telegram_username ? ` (@${account.telegram_username})` : ''}`;
+    return `<tr data-account-row data-username="${esc(`${account.username} ${accountLabel}`)}" style="border-top:1px solid var(--bd)">
+<td data-label="Аккаунт" style="padding:10px 6px">${account.avatar} ${esc(accountLabel)}</td><td data-label="Баланс">★ ${fmt(account.balance)}</td><td data-label="Предметы">${account.inventory_count}</td><td data-label="Кейсы">${account.opened} / ${account.upgrades_won}</td><td data-label="Роль">${account.is_admin ? 'Администратор' : 'Игрок'}</td>
 <td data-label="Операции" style="padding:8px 4px"><div class="row"><input id="stars_${index}" type="number" min="1" max="1000000000" value="1000" style="width:110px"><button onclick="grantStars(this.dataset.user,${index})" data-user="${esc(account.username)}">Зачислить ★</button>
 <select id="gift_${index}" style="width:150px">${G.map(gift => `<option value="${gift.id}">${gift.n}</option>`).join('')}</select><button onclick="grantGift(this.dataset.user,${index})" data-user="${esc(account.username)}">Подарок</button>
-<input id="password_${index}" type="password" minlength="8" maxlength="128" placeholder="Новый пароль" autocomplete="new-password" style="width:150px"><button onclick="resetPassword(this.dataset.user,${index})" data-user="${esc(account.username)}">Сбросить пароль</button>${roleAction}</div></td></tr>`;
+${roleAction}</div></td></tr>`;
   }).join('');
 }
 
@@ -549,12 +489,6 @@ async function grantStars(username, index) {
 async function grantGift(username, index) {
   const giftId = $(`#gift_${index}`).value;
   await adminAction(`/api/admin/accounts/${encodeURIComponent(username)}/gift`, { giftId }, `Подарок отправлен аккаунту ${username}`);
-}
-
-async function resetPassword(username, index) {
-  const newPassword = $(`#password_${index}`).value;
-  if (newPassword.length < 8) { toast('Новый пароль: минимум 8 символов'); return; }
-  await adminAction(`/api/admin/accounts/${encodeURIComponent(username)}/password`, { newPassword }, `Пароль аккаунта ${username} сброшен; его сессии завершены`);
 }
 
 async function setAdmin(username, enabled) {
@@ -599,13 +533,18 @@ async function delC(id) {
 }
 
 async function init() {
+  const telegram = window.Telegram?.WebApp;
+  if (!telegram?.initData) {
+    $('#app').innerHTML = telegramOnlyV();
+    return;
+  }
+  telegram.ready?.();
+  telegram.expand?.();
   try {
-    await refreshState();
+    applyState(await api('/api/telegram/auth', { initData: telegram.initData }));
   } catch (error) {
-    if (error.status !== 401) {
-      $('#app').innerHTML = `<div class="pnl auth"><h2>Сервер недоступен</h2><p class="mu">${esc(error.message)}</p><button onclick="init()">Повторить</button></div>`;
-      return;
-    }
+    $('#app').innerHTML = telegramOnlyV(error.message || 'Не удалось войти через Telegram.');
+    return;
   }
   render();
 }

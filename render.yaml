@@ -7,7 +7,9 @@ services:
     startCommand: npm start
     healthCheckPath: /healthz
     envVars:
-      - key: ZOVUP_ADMIN_USERNAME
-        value: lakikot
-      - key: ZOVUP_ADMIN_PASSWORD
+      - key: TELEGRAM_BOT_TOKEN
         sync: false
+      - key: ZOVUP_ADMIN_TELEGRAM_ID
+        value: "0"
+      - key: ZOVUP_COOKIE_SECURE
+        value: "true"
