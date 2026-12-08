@@ -8,11 +8,11 @@ Balances, gifts, and custom cases are stored in `data/zovup.sqlite`.
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its API
    token. Keep the token private.
-2. In Render, add `TELEGRAM_BOT_TOKEN` with that token as its value.
-3. Configure the bot's menu button as a Mini App and set its URL to the
-   deployed ZovUp `https://…onrender.com` address.
-4. Open ZovUp from the bot in Telegram. The profile shows your numeric Telegram
-   ID. Set `ZOVUP_ADMIN_TELEGRAM_ID` in Render to that ID, then redeploy.
+2. In Render, set `TELEGRAM_BOT_TOKEN` to that token and redeploy.
+3. On startup, the server configures the Mini App menu button and a webhook
+   that replies to `/start` with an **Играть** button.
+4. Open the bot and send `/start`. The profile shows your numeric Telegram ID.
+   Set `ZOVUP_ADMIN_TELEGRAM_ID` in Render to that ID, then redeploy.
 
 The administrator is matched by numeric Telegram ID, not by a changeable
 Telegram username. Until `ZOVUP_ADMIN_TELEGRAM_ID` is set, users can play but

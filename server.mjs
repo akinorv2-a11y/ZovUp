@@ -530,9 +530,90 @@ const staticFiles = new Map([
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/client.js', ['client.js', 'text/javascript; charset=utf-8']],
 ]);
+const telegramToken = process.env.TELEGRAM_BOT_TOKEN;
+const publicAppUrl = process.env.RENDER_EXTERNAL_URL
+  ? new URL('/', process.env.RENDER_EXTERNAL_URL).toString()
+  : null;
+
+function telegramWebhookSecret() {
+  return createHmac('sha256', 'ZovUpTelegramWebhook').update(telegramToken).digest('hex');
+}
+
+async function telegramApi(method, payload) {
+  const response = await fetch(`https://api.telegram.org/bot${telegramToken}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const result = await response.json();
+  if (!response.ok || !result.ok) {
+    throw new Error(`Telegram ${method} failed: ${result.description || response.status}`);
+  }
+  return result.result;
+}
+
+async function configureTelegramBot() {
+  if (!telegramToken) {
+    console.warn('Telegram bot is not configured. Set TELEGRAM_BOT_TOKEN.');
+    return;
+  }
+  if (!publicAppUrl) {
+    console.warn('Telegram bot setup skipped because RENDER_EXTERNAL_URL is missing.');
+    return;
+  }
+  if (new URL(publicAppUrl).protocol !== 'https:') {
+    throw new Error('RENDER_EXTERNAL_URL must use HTTPS to configure the Telegram Mini App.');
+  }
+  await telegramApi('setChatMenuButton', {
+    menu_button: {
+      type: 'web_app',
+      text: 'Играть',
+      web_app: { url: publicAppUrl },
+    },
+  });
+  await telegramApi('setWebhook', {
+    url: new URL('/telegram/webhook', publicAppUrl).toString(),
+    secret_token: telegramWebhookSecret(),
+    allowed_updates: ['message'],
+  });
+  console.log('Configured the Telegram Mini App button and /start webhook.');
+}
+
+async function handleTelegramWebhook(req, res) {
+  if (!telegramToken || !publicAppUrl) {
+    throw httpError(503, 'Telegram bot is not configured');
+  }
+  const received = req.headers['x-telegram-bot-api-secret-token'];
+  const expected = Buffer.from(telegramWebhookSecret());
+  const actual = typeof received === 'string' ? Buffer.from(received) : Buffer.alloc(0);
+  if (typeof received !== 'string'
+    || actual.length !== expected.length
+    || !timingSafeEqual(actual, expected)) {
+    throw httpError(403, 'Недействительный Telegram webhook');
+  }
+  const update = await readBody(req);
+  const message = update.message;
+  if (message?.chat?.type !== 'private' || typeof message.text !== 'string'
+    || !/^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/.test(message.text)
+    || !Number.isSafeInteger(message.chat.id)) {
+    return json(res, 200, { ok: true });
+  }
+  await telegramApi('sendMessage', {
+    chat_id: message.chat.id,
+    text: 'Нажми кнопку ниже, чтобы открыть ZovUp.',
+    reply_markup: {
+      inline_keyboard: [[{ text: 'Играть', web_app: { url: publicAppUrl } }]],
+    },
+  });
+  return json(res, 200, { ok: true });
+}
+
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    if (url.pathname === '/telegram/webhook' && req.method === 'POST') {
+      return await handleTelegramWebhook(req, res);
+    }
     if (req.method === 'GET' && url.pathname === '/healthz') {
       return json(res, 200, { status: 'ok' });
     }
@@ -573,4 +654,7 @@ if (!adminTelegramId || adminTelegramId === '0') {
 }
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`ZovUp is available at http://localhost:${PORT}`);
+});
+configureTelegramBot().catch(error => {
+  console.error('Could not configure the Telegram bot:', error);
 });
