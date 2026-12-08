@@ -8,6 +8,6 @@ services:
     healthCheckPath: /healthz
     envVars:
       - key: ZOVUP_ADMIN_USERNAME
-        sync: false
+        value: lakikot
       - key: ZOVUP_ADMIN_PASSWORD
         sync: false

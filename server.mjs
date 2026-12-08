@@ -105,7 +105,13 @@ async function initializeAdmin() {
   const existing = db.prepare('SELECT is_admin FROM users WHERE username = ?').get(username);
   if (existing) {
     if (!existing.is_admin) {
-      throw new Error(`Admin username "${username}" already belongs to a non-admin account.`);
+      const record = await passwordRecord(password);
+      db.prepare(`
+        UPDATE users
+        SET password_hash = ?, password_salt = ?, is_admin = 1
+        WHERE username = ?
+      `).run(record.hash, record.salt, username);
+      console.log(`Restored configured administrator account: ${username}`);
     }
     return;
   }
@@ -504,6 +510,9 @@ async function handleApi(req, res, url) {
     } else {
       if (typeof body.enabled !== 'boolean') {
         throw httpError(400, 'Не указано новое состояние прав администратора');
+      }
+      if (!body.enabled && targetName === process.env.ZOVUP_ADMIN_USERNAME) {
+        throw httpError(400, 'Нельзя снять права с основного администратора');
       }
       if (!body.enabled) {
         const adminCount = db.prepare('SELECT COUNT(*) AS count FROM users WHERE is_admin = 1').get().count;

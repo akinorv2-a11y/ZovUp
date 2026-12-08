@@ -27,7 +27,9 @@ statistics; credit stars, grant gifts, promote another account to admin, and
 set a new password for another account. Passwords are stored as salted scrypt
 hashes and are never viewable. Password resets sign out the affected account.
 Admin access is seeded from the environment; it cannot be enabled by users
-themselves.
+themselves. The configured administrator is restored with the configured
+password if another administrator removes that role, and cannot be demoted
+through the admin panel.
 
 The site includes synthesized sound effects and a sound on/off button.
 
@@ -40,8 +42,8 @@ may also sleep when idle and take longer to respond to the first visit.
 
 1. Push this project to a GitHub repository you control.
 2. In Render, choose **New → Blueprint** and connect that repository.
-3. When prompted, set `ZOVUP_ADMIN_USERNAME` and a new strong
-   `ZOVUP_ADMIN_PASSWORD`.
+3. Set a new strong `ZOVUP_ADMIN_PASSWORD` for the preconfigured `lakikot`
+   administrator.
 4. Deploy. Render will show the public `onrender.com` address when the service
    is ready.
 
