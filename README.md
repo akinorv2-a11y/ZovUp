@@ -33,9 +33,10 @@ The site includes synthesized sound effects and a sound on/off button.
 
 ## Publish on Render
 
-The root `render.yaml` describes a public Node.js service with a persistent
-1 GB disk for SQLite. A persistent disk requires a paid Render web-service
-plan; check Render's current pricing before deploying.
+The root `render.yaml` describes a public Node.js service on Render's free
+plan. It uses SQLite on the service filesystem, which is not persistent:
+restarts or redeploys may erase accounts and game progress. The free service
+may also sleep when idle and take longer to respond to the first visit.
 
 1. Push this project to a GitHub repository you control.
 2. In Render, choose **New → Blueprint** and connect that repository.
