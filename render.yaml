@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: zovup
+    runtime: node
+    plan: 0.5c-512mb
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: ZOVUP_DB_PATH
+        value: /var/data/zovup.sqlite
+      - key: ZOVUP_ADMIN_USERNAME
+        sync: false
+      - key: ZOVUP_ADMIN_PASSWORD
+        sync: false
+    disk:
+      name: zovup-data
+      mountPath: /var/data
+      sizeGB: 1
