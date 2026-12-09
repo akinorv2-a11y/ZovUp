@@ -35,6 +35,10 @@ account, choose Stars or a gift, set a quantity, and confirm the grant.
 A responsive **Промокод** tab is available on desktop and mobile; the one-time
 admin code can only be redeemed by the verified `@pudw_pudw` Telegram account.
 
+Administrators can temporarily enable **Технический режим** from the admin
+panel. Regular users see a maintenance screen and cannot use platform actions;
+administrators retain access to disable the mode.
+
 Opening the website outside Telegram shows instructions to launch it from the
 bot. The server verifies Telegram's signed Mini App data before creating a
 session. Legacy password-account databases are not deleted automatically;

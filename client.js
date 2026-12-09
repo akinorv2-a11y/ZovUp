@@ -82,6 +82,7 @@ const state = {
   lastUpgradeResult:null, sellingIndex:null, spinChance:null, upgradeOutcome:null, pointerRotation:0,
   online:0,
   bonuses:{dailyAmount:10,dailyCooldownHours:24,activityAmount:25,inviteAmount:50},
+  maintenanceMode:false, maintenanceSaving:false,
   isAdmin:false, adminAccounts:[], grantAccount:'',
   language: saved.language ?? 'ru',
   currency: saved.currency ?? 'stars',
@@ -143,11 +144,18 @@ async function api(path, body) {
   });
   let data;
   try { data = await response.json(); } catch { throw new Error('Сервер вернул некорректный ответ'); }
-  if (!response.ok) throw new Error(data.error || 'Не удалось выполнить запрос');
+  if (!response.ok) {
+    if (data.maintenanceMode === true && !state.isAdmin) {
+      state.maintenanceMode = true;
+      render();
+    }
+    throw new Error(data.error || 'Не удалось выполнить запрос');
+  }
   return data;
 }
 
 function applyServerState(data) {
+  if (typeof data.maintenanceMode === 'boolean') state.maintenanceMode = data.maintenanceMode;
   if (data.user) {
     state.balance = data.user.b;
     state.isAdmin = Boolean(data.user.a);
@@ -1002,8 +1010,24 @@ async function saveAdminSettings() {
   } catch (error) { toast(error.message); }
 }
 
+async function toggleMaintenanceMode() {
+  const enabled = !state.maintenanceMode;
+  state.maintenanceSaving = true;
+  render();
+  try {
+    applyServerState(await api('/api/admin/maintenance', {enabled}));
+    toast(enabled ? 'Технический режим включён' : 'Технический режим выключен');
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    state.maintenanceSaving = false;
+    render();
+  }
+}
+
 function adminPage() {
   return `<main class="main page-enter"><div class="page-title"><div><h1>Админ-панель</h1><p>Управление платформой, аккаунтами и кейсами</p></div></div>
+  <section class="profile-card maintenance-admin-card"><div class="maintenance-admin-copy"><span class="maintenance-admin-eyebrow">ДОСТУПНО АДМИНИСТРАТОРАМ</span><h2>Технический режим</h2><p>Временно закройте платформу для пользователей. Администраторы смогут продолжить работу.</p><span class="maintenance-status ${state.maintenanceMode?'is-on':''}"><i></i>${state.maintenanceMode?'Техрежим включён':'Платформа работает'}</span></div><button type="button" class="maintenance-toggle ${state.maintenanceMode?'is-on':''}" role="switch" aria-checked="${state.maintenanceMode}" aria-label="${state.maintenanceMode?'Выключить':'Включить'} технический режим" ${state.maintenanceSaving?'disabled':''} onclick="toggleMaintenanceMode()"><span></span></button></section>
   <section class="profile-card"><h2 style="font-size:17px">Основные настройки</h2><div class="tools three"><div><label>Онлайн</label><input class="search" id="adminOnline" type="number" min="0" value="${state.online}"></div><div><label>Ежедневный бонус ★</label><input class="search" id="adminDailyAmount" type="number" min="0" value="${state.bonuses.dailyAmount}"></div><div><label>Таймер часов</label><input class="search" id="adminDailyHours" type="number" min="1" value="${state.bonuses.dailyCooldownHours}"></div></div><div class="tools" style="grid-template-columns:1fr 1fr;margin-top:10px"><div><label>Бонус активности ★</label><input class="search" id="adminActivityAmount" type="number" min="0" value="${state.bonuses.activityAmount}"></div><div><label>Бонус приглашения ★</label><input class="search" id="adminInviteAmount" type="number" min="0" value="${state.bonuses.inviteAmount}"></div></div><button class="primary" style="margin-top:14px" onclick="saveAdminSettings()">Сохранить настройки</button></section>
   <section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Выдать пользователю</h2><input class="search" id="grantSearch" placeholder="Поиск аккаунта" oninput="filterAdminAccounts()"><div class="grant-account-list" id="grantAccounts">${adminAccountRows()}</div>
     ${state.grantAccount ? `<p class="control-label">Выбран аккаунт: <b>${escapeHtml(state.adminAccounts.find(account=>account.username===state.grantAccount)?.display_name || state.grantAccount)}</b></p>` : ''}
@@ -1111,8 +1135,23 @@ function footer() {
   return `<footer class="footer"><span>ZovUp · Игровая платформа</span><span>Виртуальные предметы и операции</span></footer>`;
 }
 
+function maintenancePage() {
+  return `<main class="maintenance-page"><section class="maintenance-card" role="status" aria-live="polite">
+    <div class="maintenance-orbit" aria-hidden="true"><span class="maintenance-spark spark-one"></span><span class="maintenance-spark spark-two"></span><span class="maintenance-tool">🛠️</span></div>
+    <span class="maintenance-eyebrow">ZOVUP · СКОРО ВЕРНЁМСЯ</span>
+    <h1>Технические работы :(</h1>
+    <p>Вернитесь чуть чуть позже</p>
+    <div class="maintenance-divider"><span></span><i></i><span></span></div>
+    <small>Мы наводим порядок и скоро снова будем онлайн</small>
+  </section></main>`;
+}
+
 function render() {
   closeModal();
+  if (state.maintenanceMode && !state.isAdmin) {
+    $('#app').innerHTML = maintenancePage();
+    return;
+  }
   if (!state.apiReady) {
     const body = !state.authResolved
       ? `<main class="main auth-state"><div class="auth-spinner"></div><h1>Подключаем аккаунт</h1><p>Загружаем баланс, предметы и кейсы.</p></main>`
@@ -1167,6 +1206,7 @@ window.deleteAdminCase = deleteAdminCase;
 window.saveSettings = saveSettings;
 window.toggleSounds = toggleSounds;
 window.saveAdminSettings = saveAdminSettings;
+window.toggleMaintenanceMode = toggleMaintenanceMode;
 window.filterAdminAccounts = filterAdminAccounts;
 window.selectGrantAccount = selectGrantAccount;
 window.toggleGrantFields = toggleGrantFields;
@@ -1213,5 +1253,22 @@ async function initApp() {
   }
 }
 
+async function refreshMaintenanceMode() {
+  try {
+    const {enabled} = await api('/api/maintenance');
+    if (typeof enabled !== 'boolean') throw new Error('Некорректный ответ о техническом режиме');
+    if (state.maintenanceMode !== enabled) {
+      state.maintenanceMode = enabled;
+      if (!state.isAdmin) {
+        if (!enabled && !state.apiReady) void initApp();
+        else render();
+      }
+    }
+  } catch (error) {
+    console.warn('ZovUp: не удалось проверить технический режим', error);
+  }
+}
+
 render();
 initApp();
+window.setInterval(refreshMaintenanceMode, 15000);

@@ -136,6 +136,10 @@ function configuredAdminTelegramId() {
   return db.prepare("SELECT value FROM app_config WHERE key = 'admin_telegram_id'").get()?.value || null;
 }
 
+function maintenanceModeEnabled() {
+  return db.prepare("SELECT value FROM app_config WHERE key = 'maintenance_mode'").get()?.value === 'true';
+}
+
 function customGifts() {
   return db.prepare('SELECT id, name, value, upgrade_enabled FROM custom_gifts ORDER BY created_at, rowid').all()
     .map(gift => ({
@@ -313,6 +317,7 @@ function stateFor(session) {
       activityAmount: Number(config('activity_bonus_amount') || 25),
       inviteAmount: Number(config('invite_bonus_amount') || 50),
     },
+    maintenanceMode: config('maintenance_mode') === 'true',
     bonusClaims: db.prepare('SELECT type, claimed_at FROM bonus_claims WHERE username = ?').all(session.username),
   };
 }
@@ -548,7 +553,17 @@ async function handleApi(req, res, url) {
     }
   }
 
+  if (method === 'GET' && path === '/api/maintenance') {
+    return json(res, 200, { enabled: maintenanceModeEnabled() });
+  }
+
   if (method === 'GET' && path === '/api/state') {
+    if (maintenanceModeEnabled() && !session?.is_admin) {
+      return json(res, 503, {
+        error: 'Технические работы :( Вернитесь чуть чуть позже',
+        maintenanceMode: true,
+      });
+    }
     return json(res, 200, stateFor(requireUser(session)));
   }
 
@@ -571,6 +586,23 @@ async function handleApi(req, res, url) {
     const telegramUser = telegramUserFromInitData(body.initData);
     const username = upsertTelegramUser(telegramUser);
     return json(res, 200, stateFor({ username }), { 'Set-Cookie': sessionCookie(username) });
+  }
+
+  if (maintenanceModeEnabled() && !session?.is_admin && path !== '/api/logout') {
+    throw httpError(503, 'Технические работы :( Вернитесь чуть чуть позже');
+  }
+
+  if (method === 'POST' && path === '/api/admin/maintenance') {
+    requireAdmin(session);
+    const body = await readBody(req);
+    if (typeof body.enabled !== 'boolean') {
+      throw httpError(400, 'Некорректное состояние технического режима');
+    }
+    db.prepare(`
+      INSERT INTO app_config (key, value) VALUES ('maintenance_mode', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    `).run(String(body.enabled));
+    return json(res, 200, stateFor(session));
   }
 
   if (method === 'POST' && path === '/api/promo/redeem') {
