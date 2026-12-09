@@ -326,11 +326,12 @@ async function openC(id) {
   track.style.transform = 'translateX(0)';
   const reel = weightedVisualGifts(box.items, 46);
   reel[winnerIndex] = gift;
-  const staticGiftIds = new Set();
-  track.innerHTML = reel.map(item => {
-    const staticFrame = item.custom && !staticGiftIds.has(item.id);
+  const staticGiftIds = new Set(gift.custom ? [gift.id] : []);
+  track.innerHTML = reel.map((item, index) => {
+    const animate = index === winnerIndex && Boolean(item.custom);
+    const staticFrame = item.custom && !animate && !staticGiftIds.has(item.id);
     if (staticFrame) staticGiftIds.add(item.id);
-    return card(item, '', '', false, staticFrame);
+    return card(item, '', '', animate, staticFrame);
   }).join('');
   initCustomAnimations(track);
   void track.offsetWidth;
