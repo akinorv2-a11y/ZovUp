@@ -757,7 +757,10 @@ async function handleApi(req, res, url) {
       const stake = items.reduce((sum, id) => sum + getGift(id).v, 0) + body.balanceAmount;
       if (!stake || target.v <= stake) throw httpError(400, 'Цель должна быть дороже ставки');
       const chance = stake / target.v;
-      const won = randomBytes(7).readUIntBE(0, 6) / 2 ** 48 < chance;
+      const draw = randomBytes(6).readUIntBE(0, 6) / 2 ** 48;
+      const won = draw < chance;
+      const sectorAngle = draw * 360;
+      const stopAngle = ((180 - sectorAngle) % 360 + 360) % 360;
       body.itemIndexes.slice().sort((a, b) => b - a).forEach(index => inventory.splice(index, 1));
       let balance = user.balance - body.balanceAmount;
       let cashback = 0;
@@ -776,7 +779,7 @@ async function handleApi(req, res, url) {
         INSERT INTO operations (username, display_name, type, gift_id, gift_name, value, won)
         VALUES (?, ?, 'upgrade', ?, ?, ?, ?)
       `).run(session.username, user.display_name, won ? target.id : null, won ? target.n : 'Неудачный апгрейд', stake, won ? 1 : 0);
-      return { won, prizeId: won ? target.id : null, itemIds: items, stake, cashback, chance };
+      return { won, prizeId: won ? target.id : null, itemIds: items, stake, cashback, chance, stopAngle };
     });
     return json(res, 200, { ...stateFor(session), ...result });
   }
