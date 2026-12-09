@@ -922,6 +922,8 @@ const staticFiles = new Map([
   ['/app.css', ['app.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/client.js', ['client.js', 'text/javascript; charset=utf-8']],
+  ['/cases.png', ['cases.png', 'image/png']],
+  ['/upgrader.png', ['upgrader.png', 'image/png']],
   ['/lottie.min.js', ['node_modules/lottie-web/build/player/lottie.min.js', 'text/javascript; charset=utf-8']],
 ]);
 const telegramToken = process.env.TELEGRAM_BOT_TOKEN;

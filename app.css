@@ -124,6 +124,13 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .operation-main span { color:var(--muted); font-size:11px; }
 .operation-price { margin-left:auto; color:var(--gold); font-size:12px; white-space:nowrap; }
 .popular-grid, .item-grid { display:grid; grid-template-columns:repeat(6,1fr); gap:12px; }
+.home-games { display:grid; grid-template-columns:repeat(2,1fr); gap:14px; }
+.home-game { height:220px; position:relative; overflow:hidden; border:1px solid var(--border); border-radius:22px; background:var(--panel); cursor:pointer; transition:.18s ease; }
+.home-game:hover { transform:translateY(-4px); border-color:rgba(118,82,255,.35); box-shadow:0 18px 38px rgba(4,7,22,.30); }
+.home-game img { width:100%; height:100%; display:block; object-fit:cover; }
+.home-game-overlay { position:absolute; left:0; right:0; bottom:0; display:flex; flex-direction:column; padding:14px 18px; background:linear-gradient(transparent,rgba(12,15,31,.92)); }
+.home-game-overlay span { color:var(--cyan); font-size:11px; text-transform:uppercase; letter-spacing:1.5px; }
+.home-game-overlay b { font:800 18px Unbounded,sans-serif; }
 .item-card {
   --rarity:#9DA8C7;
   position:relative; min-width:0; min-height:178px; overflow:hidden;
@@ -299,6 +306,10 @@ button:disabled { cursor: not-allowed; opacity: .55; }
   .profile-grid { grid-template-columns:1fr; }
   .bonus-grid { grid-template-columns:1fr; }
   .footer { padding-bottom:20px; }
+}
+@media (max-width:760px) {
+  .home-games { grid-template-columns:1fr; }
+  .home-game { height:190px; }
 }
 @media (max-width:480px) {
   .brand-mark { width:38px; height:38px; }
