@@ -71,6 +71,7 @@ db.exec(`
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     value INTEGER NOT NULL CHECK (value > 0),
+    upgrade_enabled INTEGER NOT NULL DEFAULT 1 CHECK (upgrade_enabled IN (0, 1)),
     source_url TEXT NOT NULL UNIQUE,
     animation BLOB NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -92,6 +93,10 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS sessions_username_idx ON sessions(username);
 `);
+if (!db.prepare('PRAGMA table_info(custom_gifts)').all()
+  .some(column => column.name === 'upgrade_enabled')) {
+  db.exec('ALTER TABLE custom_gifts ADD COLUMN upgrade_enabled INTEGER NOT NULL DEFAULT 1 CHECK (upgrade_enabled IN (0, 1))');
+}
 db.prepare('INSERT OR IGNORE INTO cases (id, name, em, price, items) VALUES (?, ?, ?, ?, ?)')
   .run(DEFAULT_CASE.id, DEFAULT_CASE.name, DEFAULT_CASE.em, DEFAULT_CASE.price, JSON.stringify(DEFAULT_CASE.items));
 db.prepare(`
@@ -106,8 +111,14 @@ function configuredAdminTelegramId() {
 }
 
 function customGifts() {
-  return db.prepare('SELECT id, name, value FROM custom_gifts ORDER BY created_at, rowid').all()
-    .map(gift => ({ id: gift.id, n: gift.name, v: Number(gift.value), custom: true }));
+  return db.prepare('SELECT id, name, value, upgrade_enabled FROM custom_gifts ORDER BY created_at, rowid').all()
+    .map(gift => ({
+      id: gift.id,
+      n: gift.name,
+      v: Number(gift.value),
+      custom: true,
+      upgradeEnabled: Boolean(gift.upgrade_enabled),
+    }));
 }
 
 function telegramUserFromInitData(initData) {
@@ -311,9 +322,15 @@ function currentUser(session) {
 function getGift(id) {
   const gift = GIFTS.find(item => item.id === id);
   if (gift) return gift;
-  const customGift = db.prepare('SELECT id, name, value FROM custom_gifts WHERE id = ?').get(id);
+  const customGift = db.prepare('SELECT id, name, value, upgrade_enabled FROM custom_gifts WHERE id = ?').get(id);
   if (!customGift) throw httpError(400, 'Неизвестный подарок');
-  return { id: customGift.id, n: customGift.name, v: Number(customGift.value), custom: true };
+  return {
+    id: customGift.id,
+    n: customGift.name,
+    v: Number(customGift.value),
+    custom: true,
+    upgradeEnabled: Boolean(customGift.upgrade_enabled),
+  };
 }
 
 function htmlAttribute(tag, name) {
@@ -579,6 +596,9 @@ async function handleApi(req, res, url) {
       throw httpError(400, 'Некорректное количество звёзд');
     }
     const target = getGift(body.targetId);
+    if (target.upgradeEnabled === false) {
+      throw httpError(400, 'Этот подарок сейчас выключен в апгрейдере');
+    }
     const result = transaction(() => {
       const user = currentUser(session);
       const inventory = JSON.parse(user.inventory);
@@ -644,9 +664,16 @@ async function handleApi(req, res, url) {
       db.prepare('UPDATE users SET balance = balance + ? WHERE username = ?')
         .run(body.amount, targetName);
     } else if (action === 'gift') {
+      const count = body.count ?? 1;
+      if (!Number.isSafeInteger(count) || count < 1 || count > 1000) {
+        throw httpError(400, 'Количество подарков должно быть целым числом от 1 до 1000');
+      }
       const gift = getGift(body.giftId);
       const inventory = JSON.parse(target.inventory);
-      inventory.push(gift.id);
+      if (inventory.length + count > 100_000) {
+        throw httpError(400, 'В инвентаре недостаточно места для этих подарков');
+      }
+      inventory.push(...Array(count).fill(gift.id));
       db.prepare('UPDATE users SET inventory = ? WHERE username = ?')
         .run(JSON.stringify(inventory), targetName);
     } else {
@@ -706,8 +733,8 @@ async function handleApi(req, res, url) {
     const id = `gift_${randomBytes(12).toString('hex')}`;
     try {
       db.prepare(`
-        INSERT INTO custom_gifts (id, name, value, source_url, animation)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO custom_gifts (id, name, value, upgrade_enabled, source_url, animation)
+        VALUES (?, ?, ?, 1, ?, ?)
       `).run(id, imported.name, body.value, imported.sourceUrl, imported.animation);
     } catch (error) {
       if (error.code === 'ERR_SQLITE_CONSTRAINT_UNIQUE' || error.errcode === 2067) {
@@ -715,7 +742,22 @@ async function handleApi(req, res, url) {
       }
       throw error;
     }
-    return json(res, 201, { gift: { id, n: imported.name, v: body.value, custom: true } });
+    return json(res, 201, {
+      gift: { id, n: imported.name, v: body.value, custom: true, upgradeEnabled: true },
+    });
+  }
+
+  const giftActivationMatch = path.match(/^\/api\/admin\/gifts\/([A-Za-z0-9_-]+)\/active$/);
+  if (method === 'POST' && giftActivationMatch) {
+    requireAdmin(session);
+    const body = await readBody(req);
+    if (typeof body.enabled !== 'boolean') {
+      throw httpError(400, 'Не указано состояние подарка в апгрейдере');
+    }
+    const result = db.prepare('UPDATE custom_gifts SET upgrade_enabled = ? WHERE id = ?')
+      .run(body.enabled ? 1 : 0, giftActivationMatch[1]);
+    if (!result.changes) throw httpError(404, 'Подарок не найден');
+    return json(res, 200, { ok: true });
   }
 
   const deleteCaseMatch = path.match(/^\/api\/admin\/cases\/([^/]+)$/);
