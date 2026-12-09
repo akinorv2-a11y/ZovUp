@@ -242,10 +242,10 @@ function itemCard(item, options = {}) {
 function inventoryInstanceCard(item,index,{selected=false,actions=false}={}) {
   const gift = state.gifts.find(candidate=>candidate.id===item.id);
   return `<article class="item-card inventory-instance${selected?' selected':''}" style="--rarity:${RARITY_COLORS[item.rarity]}" ${actions?`onclick="openInventoryPreview(${index})"`:`onclick="toggleSourceIndex(${index})"`}>
-    <div class="item-visual">${giftVisual(gift || item,156)}</div>
+    <div class="item-visual">${giftVisual(gift || item,136)}</div>
     <b class="item-name">${escapeHtml(item.name)}</b>
     <div class="item-meta">${rarityChip(item)}<span class="item-price">${formatPrice(item.value)}</span></div>
-    <div class="inventory-item-actions">
+    <div class="inventory-item-actions${actions?' has-item-actions':''}">
       ${actions
         ? `<button onclick="event.stopPropagation();upgradeInventoryItem(${index})">Улучшить</button><button class="sell-action" title="Продать за ${formatPrice(item.value)}" aria-label="Продать за ${formatPrice(item.value)}" onclick="event.stopPropagation();sellInventoryItem(${index})" ${state.sellingIndex===index?'disabled':''}>${state.sellingIndex===index?'Продаём…':'Продать'}</button><button type="button" class="withdraw-action" title="Вывод" onclick="event.stopPropagation()">Вывод</button>`
         : `<button onclick="event.stopPropagation();toggleSourceIndex(${index})">${selected?'Убрать из ставки':'Добавить в ставку'}</button>`}
@@ -784,7 +784,7 @@ function openInventoryPreview(index) {
       <div class="inventory-preview-visual">${giftVisual(gift || item,240)}</div>
       <b class="item-name">${escapeHtml(item.name)}</b>
       <div class="item-meta">${rarityChip(item)}<span class="item-price">${formatPrice(item.value)}</span></div>
-      <div class="inventory-item-actions">
+      <div class="inventory-item-actions has-item-actions">
         <button onclick="closeModal();upgradeInventoryItem(${index})">Улучшить</button>
         <button class="sell-action" title="Продать за ${formatPrice(item.value)}" onclick="sellInventoryItem(${index})" ${state.sellingIndex===index?'disabled':''}>Продать</button>
         <button type="button" class="withdraw-action" title="Вывод" onclick="event.stopPropagation()">Вывод</button>
