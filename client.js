@@ -181,24 +181,7 @@ function navigate(view) {
   state.view = view;
   state.profileMenu = false;
   closeModal();
-  async function initPremium() {
-    const telegram = window.Telegram?.WebApp;
-    try {
-      let data;
-      if (telegram?.initData) {
-        telegram.ready?.();
-        telegram.expand?.();
-        data = await api('/api/telegram/auth', { initData:telegram.initData });
-      } else {
-        data = await api('/api/state');
-      }
-      applyServerState(data);
-      state.apiReady = true;
-    } catch {}
-    render();
-  }
-
-  initPremium();
+  render();
   window.scrollTo({ top:0, behavior:'smooth' });
 }
 
@@ -732,4 +715,25 @@ document.addEventListener('click', event => {
   }
 });
 
+async function initPremium() {
+  const telegram = window.Telegram?.WebApp;
+  try {
+    let data;
+    if (telegram?.initData) {
+      telegram.ready?.();
+      telegram.expand?.();
+      data = await api('/api/telegram/auth', { initData: telegram.initData });
+    } else {
+      data = await api('/api/state');
+    }
+    applyServerState(data);
+    state.apiReady = true;
+  } catch (error) {
+    console.warn('ZovUp: серверные данные недоступны', error);
+  } finally {
+    render();
+  }
+}
+
 render();
+initPremium();
