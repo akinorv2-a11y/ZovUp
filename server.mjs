@@ -679,26 +679,33 @@ async function handleApi(req, res, url) {
     requireUser(session);
     const body = await readBody(req);
     if (typeof body.caseId !== 'string') throw httpError(400, 'Не указан кейс');
+    const count = body.count ?? 1;
+    if (!Number.isInteger(count) || count < 1 || count > 2) {
+      throw httpError(400, 'Можно открыть от одного до двух кейсов');
+    }
     const opened = transaction(() => {
       const box = db.prepare('SELECT * FROM cases WHERE id = ?').get(body.caseId);
       const user = currentUser(session);
       if (!box) throw httpError(404, 'Кейс не найден');
-      if (user.balance < box.price) throw httpError(400, 'Не хватает звёзд');
-      const prizeId = weightedPick(JSON.parse(box.items));
+      if (user.balance < box.price * count) throw httpError(400, 'Не хватает звёзд');
+      const prizeIds = Array.from({length:count}, () => weightedPick(JSON.parse(box.items)));
       const inventory = JSON.parse(user.inventory);
-      inventory.push(prizeId);
+      inventory.push(...prizeIds);
       db.prepare(`
-        UPDATE users SET balance = balance - ?, inventory = ?, opened = opened + 1
+        UPDATE users SET balance = balance - ?, inventory = ?, opened = opened + ?
         WHERE username = ?
-      `).run(box.price, JSON.stringify(inventory), session.username);
-      const prize = getGift(prizeId);
-      db.prepare(`
+      `).run(box.price * count, JSON.stringify(inventory), count, session.username);
+      const addOperation = db.prepare(`
         INSERT INTO operations (username, display_name, type, gift_id, gift_name, value, won)
         VALUES (?, ?, 'case', ?, ?, ?, 1)
-      `).run(session.username, user.display_name, prizeId, prize.n, prize.v);
-      return prizeId;
+      `);
+      for (const prizeId of prizeIds) {
+        const prize = getGift(prizeId);
+        addOperation.run(session.username, user.display_name, prizeId, prize.n, prize.v);
+      }
+      return prizeIds;
     });
-    return json(res, 200, { ...stateFor(session), prizeId: opened });
+    return json(res, 200, { ...stateFor(session), prizeId: opened[0], prizeIds: opened });
   }
 
   if (method === 'POST' && path === '/api/items/sell') {
@@ -749,7 +756,7 @@ async function handleApi(req, res, url) {
       const items = body.itemIndexes.map(index => inventory[index]);
       const stake = items.reduce((sum, id) => sum + getGift(id).v, 0) + body.balanceAmount;
       if (!stake || target.v <= stake) throw httpError(400, 'Цель должна быть дороже ставки');
-      const chance = Math.min(0.85, stake / target.v * 0.88);
+      const chance = stake / target.v;
       const won = randomBytes(7).readUIntBE(0, 6) / 2 ** 48 < chance;
       body.itemIndexes.slice().sort((a, b) => b - a).forEach(index => inventory.splice(index, 1));
       let balance = user.balance - body.balanceAmount;
@@ -769,7 +776,7 @@ async function handleApi(req, res, url) {
         INSERT INTO operations (username, display_name, type, gift_id, gift_name, value, won)
         VALUES (?, ?, 'upgrade', ?, ?, ?, ?)
       `).run(session.username, user.display_name, won ? target.id : null, won ? target.n : 'Неудачный апгрейд', stake, won ? 1 : 0);
-      return { won, prizeId: won ? target.id : null, itemIds: items, stake, cashback };
+      return { won, prizeId: won ? target.id : null, itemIds: items, stake, cashback, chance };
     });
     return json(res, 200, { ...stateFor(session), ...result });
   }

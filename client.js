@@ -19,42 +19,67 @@ const RARITY_COLORS = {
   'Эпический':'#7652FF', 'Легендарный':'#FFC83D', 'Мифический':'#FF526B'
 };
 const format = value => Number(value).toLocaleString('ru-RU');
-function formatBalance(stars) {
-  if (state.currency === 'usd') return '$' + (stars / 10 * 0.13).toFixed(2);
+function formatPrice(stars) {
+  if (state.currency === 'usd') return '$' + (Number(stars) * 0.013).toFixed(2);
   return '★ ' + format(stars);
 }
+function formatBalance(stars) {
+  return formatPrice(stars);
+}
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39'}[char]));
-const itemById = id => ITEMS.find(item => item.id === id);
+function allItems() {
+  const catalog = new Map(ITEMS.map(item => [item.id, item]));
+  for (const gift of state.gifts || []) {
+    const existing = catalog.get(gift.id);
+    catalog.set(gift.id, {
+      ...(existing || {}),
+      id:gift.id,
+      name:gift.n,
+      value:gift.v,
+      rarity:existing?.rarity || (gift.v >= 100000 ? 'Мифический' : gift.v >= 1000 ? 'Легендарный' : gift.v >= 100 ? 'Эпический' : gift.v >= 50 ? 'Редкий' : 'Обычный'),
+      category:existing?.category || 'Предметы',
+      collection:existing?.collection || 'Подарки',
+      emoji:existing?.emoji || '🎁',
+      custom:Boolean(gift.custom),
+    });
+  }
+  return [...catalog.values()];
+}
+const itemById = id => allItems().find(item => item.id === id);
+const currencyInputToStars = amount => state.currency === 'usd'
+  ? Math.round(Number(amount) / 0.013)
+  : Number(amount);
+const targetIsEnabled = item => item && state.gifts.find(gift => gift.id === item.id)?.upgradeEnabled !== false;
 
 const saved = (() => {
-  try { return JSON.parse(localStorage.getItem('zovup-demo') || '{}'); }
+  try {
+    const settings = JSON.parse(localStorage.getItem('zovup-settings') || localStorage.getItem('zovup-demo') || '{}');
+    localStorage.removeItem('zovup-demo');
+    return settings;
+  }
   catch { return {}; }
 })();
 
 const state = {
-  view:'home', balance: saved.balance ?? 12840,
-  sourceId: saved.sourceId ?? 'diamond',
-  targetId: saved.targetId ?? 'ring',
-  sourceInventory: saved.sourceInventory ?? ['teddy','heart','rose','cake','diamond','rocket','trophy','ring','champ'],
-  history: saved.history ?? [],
-  operations: saved.operations ?? [],
-  chance:52, category:'Предметы', profileMenu:false, previewing:false,
-  online: saved.online ?? 1284,
-  bonuses: saved.bonuses ?? { dailyAmount:10, dailyCooldownHours:24, activityAmount:25, inviteAmount:50 },
-  bonusClaims: saved.bonusClaims ?? {},
-  isAdmin: saved.isAdmin ?? true,
+  view:'home', balance:0,
+  sourceId: saved.sourceId ?? null,
+  targetId: saved.targetId ?? null,
+  sourceInventory:[],
+  upgradeBalance:0,
+  chance:0, category:'Предметы', profileMenu:false, previewing:false,
+  online:0,
+  bonuses:{dailyAmount:10,dailyCooldownHours:24,activityAmount:25,inviteAmount:50},
+  isAdmin:false, adminAccounts:[], grantAccount:'',
   language: saved.language ?? 'ru',
   currency: saved.currency ?? 'stars',
-  realCases: [], gifts: [], operationsServer: [], apiReady:false, opening:false,
-  casePreviewData:null
+  realCases: [], gifts: [], operations: [], apiReady:false, authResolved:false, authError:'',
+  opening:false, casePreviewData:null, selectedCaseId:null, caseQuantity:1, quickSpin:false
 };
 
 function persist() {
-  localStorage.setItem('zovup-demo', JSON.stringify({
-    balance:state.balance, sourceId:state.sourceId, targetId:state.targetId,
-    sourceInventory:state.sourceInventory, history:state.history, operations:state.operations,
-    online:state.online, bonuses:state.bonuses, bonusClaims:state.bonusClaims,
-    isAdmin:state.isAdmin, language:state.language, currency:state.currency
+  localStorage.setItem('zovup-settings', JSON.stringify({
+    sourceId:state.sourceId, targetId:state.targetId,
+    language:state.language, currency:state.currency
   }));
 }
 
@@ -75,16 +100,18 @@ function applyServerState(data) {
   if (data.user) {
     state.balance = data.user.b;
     state.isAdmin = Boolean(data.user.a);
+    state.sourceInventory = data.user.inv;
+    state.account = data.user;
+    if (!state.sourceInventory.includes(state.sourceId)) state.sourceId = null;
   }
   if (Array.isArray(data.cases)) state.realCases = data.cases;
   if (Array.isArray(data.gifts)) state.gifts = data.gifts;
   if (Array.isArray(data.operations)) state.operations = data.operations.map(operation => ({
-    type:operation.type, display_name:operation.display_name, gift_id:operation.gift_id, gift_name:operation.gift_name,
+    type:operation.type, username:operation.username, display_name:operation.display_name, gift_id:operation.gift_id, gift_name:operation.gift_name,
     value:operation.value, won:Boolean(operation.won),
   }));
   if (Number.isFinite(data.online)) state.online = data.online;
   if (data.bonuses) state.bonuses = data.bonuses;
-  if (Array.isArray(data.bonusClaims)) state.bonusClaims = Object.fromEntries(data.bonusClaims.map(claim => [claim.type,claim.claimed_at]));
   persist();
 }
 
@@ -93,6 +120,11 @@ const tgsCache = new Map();
 function customGiftVisual(gift, size = 64) {
   if (!gift?.custom) return '';
   return `<span class="tgsticker" data-tgs="/api/gifts/${encodeURIComponent(gift.id)}/animation" aria-label="${escapeHtml(gift.n)}" style="width:${size}px;height:${size}px"></span>`;
+}
+
+function giftVisual(gift, size = 64) {
+  if (gift?.custom) return customGiftVisual(gift,size);
+  return `<span class="gift-emoji" style="font-size:${Math.round(size*.75)}px">${escapeHtml(itemById(gift?.id)?.emoji || '🎁')}</span>`;
 }
 
 function initCustomGifts(root = document) {
@@ -144,17 +176,19 @@ function rarityChip(item) {
 function itemCard(item, options = {}) {
   const selected = options.selected ? ' selected' : '';
   const action = options.action ? `<button class="select-btn" onclick="${options.action}">Выбрать</button>` : '';
+  const gift = (state.gifts || []).find(candidate => candidate.id === item.id);
+  const visual = giftVisual(gift,72);
   return `<article class="item-card${selected}" style="--rarity:${RARITY_COLORS[item.rarity]}" ${options.click ? `onclick="${options.click}"` : ''}>
-    <div class="item-visual">${item.emoji}</div>
+    <div class="item-visual">${visual}</div>
     <b class="item-name">${escapeHtml(item.name)}</b>
-    <div class="item-meta">${rarityChip(item)}<span class="item-price">★ ${format(item.value)}</span></div>
+    <div class="item-meta">${rarityChip(item)}<span class="item-price">${formatPrice(item.value)}</span></div>
     ${action}
   </article>`;
 }
 
 function header() {
   const tabs = [
-    ['home','Главная'],['upgrader','Апгрейдер'],['inventory','Инвентарь'],['items','Предметы'],['cases','Кейсы'],['bonus','Бонусы'],['settings','Настройки'],
+    ['home','Главная'],['upgrader','Апгрейдер'],['inventory','Инвентарь'],['cases','Кейсы'],['settings','Настройки'],
     ...(state.isAdmin ? [['admin','Админ']] : [])
   ];
   return `<header class="header">
@@ -162,12 +196,12 @@ function header() {
       <div class="brand-mark">ZV</div>
       <div><div class="brand-name">ZovUp</div><div class="online"><i></i><span>${format(state.online)} онлайн</span></div></div>
     </div>
-    <nav class="nav">${tabs.map(([id,label]) => `<button class="${state.view === id ? 'active':''}" onclick="navigate('${id}')">${label}</button>`).join('')}</nav>
+    <nav class="nav">${tabs.map(([id,label]) => `<button class="${state.view === id || (id==='cases'&&state.view==='case-detail') ? 'active':''}" onclick="navigate('${id}')">${label}</button>`).join('')}</nav>
     <div class="header-actions">
       <div class="balance"><strong id="headerBalance">${formatBalance(state.balance)}</strong></div>
       <button class="avatar-btn" title="Профиль" onclick="toggleProfileMenu()">${window.Telegram?.WebApp?.initDataUnsafe?.user?.photo_url ? `<img src="${escapeHtml(window.Telegram.WebApp.initDataUnsafe.user.photo_url)}" alt="" style="width:44px;height:44px;border-radius:13px;object-fit:cover">` : '🦊'}</button>
     </div>
-    ${state.profileMenu ? `<div class="profile-menu"><button onclick="navigate('profile')">Профиль</button><button onclick="topUp()">Пополнить баланс</button><button onclick="navigate('inventory')">Мои предметы</button></div>` : ''}
+    ${state.profileMenu ? `<div class="profile-menu"><button onclick="navigate('profile')">Профиль</button><button onclick="navigate('inventory')">Мои предметы</button><button onclick="navigate('settings')">Настройки</button></div>` : ''}
   </header>`;
 }
 
@@ -176,9 +210,9 @@ function homePage() {
   return `<main class="main page-enter">
     <section class="hero">
       <div class="hero-copy">
-        <div class="eyebrow">Demo Upgrader Platform</div>
+        <div class="eyebrow">Игровая платформа ZovUp</div>
         <h1>Улучши свою коллекцию</h1>
-        <p>Выбирайте предметы, настраивайте шанс и создавайте цепочки новых улучшений в безопасном демо-режиме.</p>
+        <p>Открывайте кейсы и улучшайте предметы из своей коллекции.</p>
         <button class="primary" onclick="navigate('upgrader')">Перейти к апгрейдеру</button>
       </div>
       <div class="hero-art" aria-hidden="true">
@@ -191,12 +225,12 @@ function homePage() {
     <section class="operations">${operations.length ? operations.map((operation,index) => `<article class="operation">
       ${(() => {
         const gift = state.gifts.find(item => item.id === operation.gift_id);
-        return gift?.custom
-          ? `<div class="mini-avatar">${customGiftVisual(gift,38)}</div>`
-          : `<div class="mini-avatar">${operation.won ? '✦' : '◈'}</div>`;
+        const item = itemById(operation.gift_id);
+        const icon = gift?.custom ? customGiftVisual(gift,38) : item?.emoji || (operation.won ? '✦' : '◈');
+        return `<div class="mini-avatar">${icon}</div>`;
       })()}
       <div class="operation-main"><b>${escapeHtml(operation.gift_name)}</b><span>${escapeHtml(operation.display_name || operation.user)} · ${operation.type === 'case' ? 'выбил из кейса' : (operation.won ? 'улучшил предмет' : 'неудачный апгрейд')}</span></div>
-      <div class="operation-price">★ ${format(operation.value)}</div>
+      <div class="operation-price">${formatPrice(operation.value)}</div>
     </article>`).join('') : `<div class="operation"><div class="mini-avatar">◈</div><div class="operation-main"><b>Операций пока нет</b><span>Результаты кейсов и апгрейдов появятся здесь</span></div></div>`}    </section>
     <div class="section-head"><h2>Разделы платформы</h2></div>
     <section class="home-games">
@@ -211,15 +245,16 @@ function navigate(view) {
   state.profileMenu = false;
   closeModal();
   render();
+  if (view === 'admin' && state.isAdmin && !state.adminAccounts.length) loadAdminAccounts();
   window.scrollTo({ top:0, behavior:'smooth' });
 }
 
-function topUp() {
-  state.balance += 2500;
-  persist();
-  state.profileMenu = false;
-  render();
-  toast('Демо-баланс пополнен на ★ 2 500');
+async function loadAdminAccounts() {
+  try {
+    const result = await api('/api/admin/accounts');
+    state.adminAccounts = result.accounts || [];
+    render();
+  } catch (error) { toast(error.message); }
 }
 
 function toggleProfileMenu() {
@@ -230,8 +265,8 @@ function toggleProfileMenu() {
 function updateChance() {
   const source = itemById(state.sourceId);
   const target = itemById(state.targetId);
-  if (!source || !target) { state.chance = 0; return; }
-  state.chance = Math.max(8, Math.min(82, Math.round(72 * source.value / target.value)));
+  const stake = (source?.value || 0) + state.upgradeBalance;
+  state.chance = !source || !target || target.value <= stake ? 0 : stake / target.value * 100;
 }
 
 function chanceWheel() {
@@ -247,7 +282,7 @@ function chanceWheel() {
         <circle class="wheel-progress" cx="150" cy="150" r="${radius}" transform="rotate(-90 150 150)" stroke-dasharray="${state.chance} ${100-state.chance}" pathLength="100"/>
       </svg>
       <div class="wheel-core">
-        <div><strong>${state.chance}%</strong><span>ШАНС</span><div class="wheel-gem">✦</div></div>
+        <div><strong>${state.chance.toFixed(1)}%</strong><span>ШАНС</span><div class="wheel-gem">✦</div></div>
       </div>
       <div class="wheel-needle"></div>
     </div>
@@ -267,7 +302,7 @@ function panelItem(kind) {
   return `<section class="upgrade-panel ${isSource?'':'target'}">
     <div class="panel-head"><h3>${title}</h3><button onclick="openSelector('${kind}')">＋</button></div>
     <div class="item-slot">
-      <div class="slot-item"><div class="slot-emoji">${item.emoji}</div><h4>${escapeHtml(item.name)}</h4><div class="slot-details">★ ${format(item.value)} <span>· ${item.rarity}</span></div></div>
+      <div class="slot-item"><div class="slot-emoji">${giftVisual(state.gifts.find(gift=>gift.id===item.id),100)}</div><h4>${escapeHtml(item.name)}</h4><div class="slot-details">${formatPrice(item.value)} <span>· ${item.rarity}</span></div></div>
       <button class="select-btn" onclick="openSelector('${kind}')">Сменить предмет</button>
     </div>
   </section>`;
@@ -277,8 +312,10 @@ function upgraderPage() {
   const source = itemById(state.sourceId), target = itemById(state.targetId);
   const sourceValue = source ? source.value : 0;
   const targetValue = target ? target.value : 0;
+  const stake = sourceValue + state.upgradeBalance;
+  const eligible = source && target && targetValue > stake;
   return `<main class="main page-enter">
-    <div class="page-title"><div><h1>UPGRADER</h1><p>Улучшай свои предметы</p></div><div class="balance-chip"><span class="coin">★</span><b>${format(state.balance)}</b></div></div>
+    <div class="page-title"><div><h1>UPGRADER</h1><p>Улучшай свои предметы</p></div><div class="balance-chip"><b>${formatBalance(state.balance)}</b></div></div>
     <div class="categories">${['Предметы','Скины','Коллекции'].map(category => `<button class="${state.category===category?'active':''}" onclick="setCategory('${category}')">${category}</button>`).join('')}</div>
     <section class="upgrader-layout">
       ${panelItem('source')}
@@ -286,9 +323,15 @@ function upgraderPage() {
       ${panelItem('target')}
     </section>
     <section class="control-bar">
-      <div class="control-block"><div class="control-label">Стоимость исходного предмета</div><div class="control-value">★ ${format(sourceValue)}</div></div>
-      <div><button class="primary preview-btn" onclick="previewUpgrade()" ${state.previewing?'disabled':''}>${state.previewing?'ПРЕДПРОСМОТР…':'ПРЕДПРОСМОТР'}</button><div class="preview-caption">Демонстрационный режим · без списаний</div></div>
-      <div class="control-block"><div class="control-label" style="text-align:right">Быстрый множитель</div><div class="quick-row"><button onclick="setMultiplier(2)">x2</button><button onclick="setMultiplier(4)">x4</button><button onclick="setMultiplier(8)">x8</button><button onclick="setChance(35)">35%</button><button onclick="setChance(55)">55%</button><button onclick="setChance(75)">75%</button><button onclick="resetUpgrade()">Сброс</button></div></div>
+      <div class="control-block">
+        <div class="control-label">Предмет + вклад звёздами</div>
+        <div class="control-value">${formatPrice(sourceValue)}</div>
+        <label class="control-label" for="upgradeBalance">Добавить к ставке (${state.currency === 'usd' ? '$' : '★'})</label>
+        <input class="search" id="upgradeBalance" type="number" min="0" max="${state.currency === 'usd' ? (state.balance * 0.013).toFixed(2) : state.balance}" step="${state.currency === 'usd' ? '0.01' : '1'}" value="${state.currency === 'usd' ? (state.upgradeBalance * 0.013).toFixed(2) : state.upgradeBalance}" onchange="setUpgradeBalance(this.value)">
+        <div class="control-label">Итого ставка: ${formatPrice(stake)} · баланс: ${formatBalance(state.balance)}</div>
+      </div>
+      <div><button class="primary preview-btn" onclick="previewUpgrade()" ${state.previewing || !eligible?'disabled':''}>${state.previewing?'АПГРЕЙД…':'УЛУЧШИТЬ'}</button><div class="preview-caption">${eligible ? 'Результат и списание определяет сервер' : 'Выберите цель дороже общей ставки'}</div></div>
+      <div class="control-block"><div class="control-label" style="text-align:right">Быстрый выбор</div><div class="quick-row"><button onclick="setMultiplier(2)">x2</button><button onclick="setMultiplier(4)">x4</button><button onclick="setMultiplier(8)">x8</button><button onclick="setChance(35)">35%</button><button onclick="setChance(55)">55%</button><button onclick="setChance(75)">75%</button><button onclick="resetUpgrade()">Сброс</button></div></div>
     </section>
     ${inventoryPanels()}
   </main>`;
@@ -296,20 +339,26 @@ function upgraderPage() {
 
 function setCategory(category) {
   state.category = category;
+  if (itemById(state.targetId)?.category !== category) state.targetId = null;
+  persist();
   render();
 }
 
 function setChance(chance) {
-  if (!itemById(state.sourceId) || !itemById(state.targetId)) { toast('Сначала выберите предмет и цель'); return; }
-  state.chance = chance;
+  const source = itemById(state.sourceId), target = itemById(state.targetId);
+  if (!source || !target) { toast('Сначала выберите предмет и цель'); return; }
+  const amount = Math.max(0, Math.ceil(target.value * chance / 100) - source.value);
+  if (amount > state.balance) { toast('Для этого шанса недостаточно звёзд на балансе'); return; }
+  state.upgradeBalance = amount;
   render();
-  toast(`Установлен демонстрационный шанс ${chance}%`);
+  toast(`Для шанса около ${chance}% добавлено ${formatPrice(amount)}`);
 }
 
 function setMultiplier(multiplier) {
   const source = itemById(state.sourceId);
   if (!source) { toast('Сначала выберите исходный предмет'); return; }
-  const target = [...ITEMS].filter(item => item.value >= source.value * multiplier).sort((a,b)=>a.value-b.value)[0];
+  const stake = source.value + state.upgradeBalance;
+  const target = allItems().filter(item => targetIsEnabled(item) && item.category===state.category && item.value > stake && item.value >= stake * multiplier).sort((a,b)=>a.value-b.value)[0];
   if (!target) { toast('Для этого множителя нет подходящей цели'); return; }
   state.targetId = target.id;
   persist();
@@ -320,39 +369,57 @@ function setMultiplier(multiplier) {
 function resetUpgrade() {
   state.sourceId = null;
   state.targetId = null;
+  state.upgradeBalance = 0;
   state.chance = 0;
   persist();
   render();
   toast('Параметры сброшены');
 }
 
-function previewUpgrade() {
+async function previewUpgrade() {
   if (!state.sourceId) { toast('Выберите исходный предмет'); return; }
-  if (!state.targetId) { toast('Выберите целевую предмет'); return; }
+  if (!state.targetId) { toast('Выберите целевой предмет'); return; }
+  if (!state.apiReady) { toast('Откройте приложение через Telegram'); return; }
+  const source = itemById(state.sourceId), target = itemById(state.targetId);
+  const index = state.sourceInventory.indexOf(state.sourceId);
+  if (index < 0 || !source || !target) { toast('Исходный предмет больше не находится в инвентаре'); return; }
+  if (!targetIsEnabled(target)) { toast('Этот подарок сейчас выключен в апгрейдере'); return; }
+  if (target.value <= source.value + state.upgradeBalance) { toast('Цель должна быть дороже общей ставки'); return; }
+  if (state.upgradeBalance > state.balance) { toast('На балансе недостаточно звёзд'); return; }
   state.previewing = true;
   render();
-  const target = itemById(state.targetId);
-  setTimeout(() => {
-    const won = Math.random() * 100 < state.chance;
+  try {
+    const result = await api('/api/upgrades', {
+      itemIndexes:[index],
+      targetId:target.id,
+      balanceAmount:state.upgradeBalance,
+    });
+    await new Promise(resolve => setTimeout(resolve, 1800));
+    applyServerState(result);
+    const won = result.won;
     state.previewing = false;
-    state.history.unshift({ user:'Вы', item:target.name, value:target.value, time:'сейчас', win:won });
-    state.operations.unshift({ type:'upgrade', display_name:'Вы', gift_name:won ? target.name : 'Неудачный апгрейд', value:target.value, won:won });
-    state.history = state.history.slice(0,12);
+    state.upgradeBalance = 0;
     persist();
     render();
-    showResultModal(won,target);
-  }, 1500);
+    showResultModal(won,won ? itemById(result.prizeId) : target);
+  } catch (error) {
+    state.previewing = false;
+    render();
+    toast(error.message);
+  }
 }
 
 function showResultModal(won,item) {
+  const gift = item && state.gifts.find(candidate=>candidate.id===item.id);
+  const visual = won && gift?.custom ? customGiftVisual(gift,100) : won ? (item?.emoji || '🎁') : '◈';
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
   backdrop.innerHTML = `<div class="modal" style="width:min(430px,100%)">
     <div class="modal-head"><h2>${won?'Улучшение успешно':'Предмет не улучшен'}</h2><button class="modal-close" onclick="closeModal()">×</button></div>
     <div style="padding:28px;text-align:center">
-      <div style="font-size:84px;filter:drop-shadow(0 18px 18px rgba(4,7,22,.45))">${won?item.emoji:'◈'}</div>
-      <h3 style="margin:8px 0 4px">${won?escapeHtml(item.name):'Результат предварительного просмотра'}</h3>
-      <p class="${won?'win':'lose'}" style="font-weight:800">${won?'Демонстрационная победа':'Демонстрационный проигрыш'}</p>
+      <div style="font-size:84px;filter:drop-shadow(0 18px 18px rgba(4,7,22,.45))">${visual}</div>
+      <h3 style="margin:8px 0 4px">${won?escapeHtml(item.name):'Попробуйте улучшить другой предмет'}</h3>
+      <p class="${won?'win':'lose'}" style="font-weight:800">${won?'Предмет получен':'Предмет не улучшен'}</p>
       <button class="primary" onclick="closeModal()">Понятно</button>
     </div>
   </div>`;
@@ -366,28 +433,47 @@ function inventoryPanels() {
     <article class="inventory-panel">
       <div class="inventory-head"><h2>Мои предметы</h2><span>${inventoryItems.length} доступно</span></div>
       <div class="tools"><input class="search" id="sourceSearch" placeholder="Поиск предмета" oninput="filterInventory()"><select class="filter" id="sourceSort" onchange="filterInventory()"><option value="default">Сортировка</option><option value="priceAsc">Сначала дешёвые</option><option value="priceDesc">Сначала дорогие</option></select></div>
-      <div class="inventory-grid" id="sourceGrid">${inventoryItems.map(item => itemCard(item,{selected:item.id===state.sourceId,click:`selectSource('${item.id}')`})).join('')}</div>
+      <div class="inventory-grid" id="sourceGrid">${inventoryItems.length ? inventoryItems.map(item => itemCard(item,{selected:item.id===state.sourceId,click:`selectSource('${item.id}')`})).join('') : `<div class="empty-state">Инвентарь пока пуст</div>`}</div>
     </article>
     <article class="inventory-panel">
-      <div class="inventory-head"><h2>Выберите цель</h2><span>${ITEMS.length} предметов</span></div>
+      <div class="inventory-head"><h2>Выберите цель</h2><span>${allItems().length} предметов</span></div>
       <div class="tools three"><input class="search" id="targetSearch" placeholder="Поиск цели" oninput="filterTargets()"><select class="filter" id="targetRarity" onchange="filterTargets()"><option value="">Редкость</option>${Object.keys(RARITY_COLORS).map(rarity=>`<option>${rarity}</option>`).join('')}</select><select class="filter" id="targetSort" onchange="filterTargets()"><option value="default">По стоимости</option><option value="asc">По возрастанию</option><option value="desc">По убыванию</option></select></div>
-      <div class="inventory-grid" id="targetGrid">${ITEMS.slice(0,16).map(item => itemCard(item,{selected:item.id===state.targetId,click:`selectTarget('${item.id}')`})).join('')}</div>
+      <div class="inventory-grid" id="targetGrid">${allItems().filter(item => targetIsEnabled(item) && item.category===state.category && item.value > ((itemById(state.sourceId)?.value || 0) + state.upgradeBalance)).slice(0,16).map(item => itemCard(item,{selected:item.id===state.targetId,click:`selectTarget('${item.id}')`})).join('') || `<div class="empty-state">Нет целей в этой категории дороже ставки</div>`}</div>
     </article>
   </section>`;
 }
 
 function selectSource(id) {
+  if (!state.sourceInventory.includes(id)) { toast('Предмет отсутствует в инвентаре'); return; }
   state.sourceId = id;
+  if (itemById(state.targetId)?.value <= (itemById(id)?.value || 0) + state.upgradeBalance) state.targetId = null;
   persist();
   render();
   toast(`${itemById(id).name} выбран как исходный предмет`);
 }
 
 function selectTarget(id) {
+  const item = itemById(id);
+  const source = itemById(state.sourceId);
+  if (!targetIsEnabled(item)) { toast('Этот подарок сейчас выключен в апгрейдере'); return; }
+  if (source && item && item.value <= source.value + state.upgradeBalance) {
+    toast('Цель должна быть дороже общей ставки');
+    return;
+  }
+  if (item?.category !== state.category) { toast('Выберите категорию этого предмета'); return; }
   state.targetId = id;
   persist();
   render();
-  toast(`Цель выбрана: ${itemById(id).name}`);
+  toast(`Цель выбрана: ${item.name}`);
+}
+
+function setUpgradeBalance(value) {
+  const amount = currencyInputToStars(value);
+  if (!Number.isSafeInteger(amount) || amount < 0) { toast('Введите корректную сумму'); return; }
+  if (amount > state.balance) { toast('Сумма превышает текущий баланс'); return; }
+  state.upgradeBalance = amount;
+  if (itemById(state.targetId)?.value <= (itemById(state.sourceId)?.value || 0) + amount) state.targetId = null;
+  render();
 }
 
 function filterInventory() {
@@ -403,7 +489,8 @@ function filterTargets() {
   const query = ($('#targetSearch')?.value || '').toLowerCase();
   const rarity = $('#targetRarity')?.value || '';
   const sort = $('#targetSort')?.value;
-  let items = ITEMS.filter(item => item.name.toLowerCase().includes(query) && (!rarity || item.rarity === rarity));
+  const minimumValue = (itemById(state.sourceId)?.value || 0) + state.upgradeBalance;
+  let items = allItems().filter(item => targetIsEnabled(item) && item.category===state.category && item.value > minimumValue && item.name.toLowerCase().includes(query) && (!rarity || item.rarity === rarity));
   if (sort === 'asc') items.sort((a,b)=>a.value-b.value);
   if (sort === 'desc') items.sort((a,b)=>b.value-a.value);
   $('#targetGrid').innerHTML = items.length ? items.map(item=>itemCard(item,{selected:item.id===state.targetId,click:`selectTarget('${item.id}')`})).join('') : `<div class="empty-state">Ничего не найдено</div>`;
@@ -420,7 +507,7 @@ function openSelector(kind) {
       <select class="filter" id="modalRarity" onchange="filterModal('${kind}')"><option value="">Редкость</option>${Object.keys(RARITY_COLORS).map(rarity=>`<option>${rarity}</option>`).join('')}</select>
       <select class="filter" id="modalSort" onchange="filterModal('${kind}')"><option value="default">Сортировка по стоимости</option><option value="asc">По возрастанию</option><option value="desc">По убыванию</option></select>
     </div>
-    <div class="modal-grid" id="modalGrid">${(isSource ? state.sourceInventory.map(itemById).filter(Boolean) : ITEMS).map(item => itemCard(item,{selected:item.id === (isSource?state.sourceId:state.targetId),click:`selectFromModal('${kind}','${item.id}')`})).join('')}</div>
+    <div class="modal-grid" id="modalGrid">${(isSource ? state.sourceInventory.map(itemById).filter(Boolean) : allItems().filter(item=>targetIsEnabled(item)&&item.category===state.category&&item.value > ((itemById(state.sourceId)?.value || 0) + state.upgradeBalance))).map(item => itemCard(item,{selected:item.id === (isSource?state.sourceId:state.targetId),click:`selectFromModal('${kind}','${item.id}')`})).join('')}</div>
   </div>`;
   document.body.appendChild(backdrop);
   backdrop.onclick = event => { if(event.target === backdrop) closeModal(); };
@@ -432,14 +519,26 @@ function filterModal(kind) {
   const query = ($('#modalSearch')?.value || '').toLowerCase();
   const rarity = $('#modalRarity')?.value || '';
   const sort = $('#modalSort')?.value;
-  let items = (isSource ? state.sourceInventory.map(itemById).filter(Boolean) : ITEMS).filter(item=>item.name.toLowerCase().includes(query) && (!rarity || item.rarity===rarity));
+  const minimumValue = (itemById(state.sourceId)?.value || 0) + state.upgradeBalance;
+  let items = (isSource ? state.sourceInventory.map(itemById).filter(Boolean) : allItems().filter(item=>targetIsEnabled(item)&&item.category===state.category&&item.value > minimumValue)).filter(item=>item.name.toLowerCase().includes(query) && (!rarity || item.rarity===rarity));
   if(sort==='asc') items.sort((a,b)=>a.value-b.value);
   if(sort==='desc') items.sort((a,b)=>b.value-a.value);
   $('#modalGrid').innerHTML = items.length ? items.map(item=>itemCard(item,{selected:item.id === (isSource?state.sourceId:state.targetId),click:`selectFromModal('${kind}','${item.id}')`})).join('') : `<div class="empty-state">Ничего не найдено</div>`;
 }
 
 function selectFromModal(kind,id) {
-  if(kind==='source') state.sourceId=id; else state.targetId=id;
+  if(kind==='source') {
+    state.sourceId=id;
+    if (itemById(state.targetId)?.value <= (itemById(id)?.value || 0) + state.upgradeBalance) state.targetId = null;
+  } else {
+    const target = itemById(id);
+    if (!targetIsEnabled(target)) { toast('Этот подарок сейчас выключен в апгрейдере'); return; }
+    if (target?.value <= (itemById(state.sourceId)?.value || 0) + state.upgradeBalance) {
+      toast('Цель должна быть дороже общей ставки');
+      return;
+    }
+    state.targetId=id;
+  }
   persist();
   closeModal();
   render();
@@ -450,37 +549,13 @@ function closeModal() {
   $$('.modal-backdrop').forEach(modal => modal.remove());
 }
 
-function itemsPage() {
-  const catalog = [...ITEMS];
-  return `<main class="main page-enter">
-    <div class="page-title"><div><h1>Предметы</h1><p>Каталог демонстрационных предметов и коллекций</p></div><div class="balance-chip"><span class="coin">★</span><b>${format(ITEMS.length)} предметов</b></div></div>
-    <div class="tools three" style="margin-bottom:14px"><input class="search" id="catalogSearch" placeholder="Поиск по каталогу" oninput="filterCatalog()"><select class="filter" id="catalogCategory" onchange="filterCatalog()"><option value="">Все категории</option><option>Предметы</option><option>Скины</option><option>Коллекции</option></select><select class="filter" id="catalogSort" onchange="filterCatalog()"><option value="default">Сортировка</option><option value="asc">Дешёвые сначала</option><option value="desc">Дорогие сначала</option></select></div>
-    <section class="item-grid" id="catalogGrid">${catalog.map(item=>itemCard(item,{click:`openItem('${item.id}')`})).join('')}</section>
-  </main>`;
-}
-
-function filterCatalog() {
-  const query = ($('#catalogSearch')?.value || '').toLowerCase();
-  const category = $('#catalogCategory')?.value || '';
-  const sort = $('#catalogSort')?.value;
-  let items = ITEMS.filter(item=>item.name.toLowerCase().includes(query)&&(!category||item.category===category));
-  if(sort==='asc') items.sort((a,b)=>a.value-b.value);
-  if(sort==='desc') items.sort((a,b)=>b.value-a.value);
-  $('#catalogGrid').innerHTML = items.length ? items.map(item=>itemCard(item,{click:`openItem('${item.id}')`})).join('') : `<div class="empty-state">По вашему запросу предметов не найдено</div>`;
-}
-
-function openItem(id) {
-  const item = itemById(id);
-  toast(`${item.name} · ★ ${format(item.value)} · ${item.rarity}`);
-}
-
 function inventoryPage() {
   const items = state.sourceInventory.map(itemById).filter(Boolean);
   return `<main class="main page-enter">
-    <div class="page-title"><div><h1>Инвентарь</h1><p>Демонстрационная коллекция предметов</p></div><div class="balance-chip"><span class="coin">★</span><b>${items.length} предметов</b></div></div>
+    <div class="page-title"><div><h1>Инвентарь</h1><p>Ваши предметы</p></div><div class="balance-chip"><b>${items.length} предметов</b></div></div>
     <section class="inventory-panel"><div class="inventory-head"><h2>Мои предметы</h2><span>Коллекция ZovUp</span></div>
       <div class="tools"><input class="search" id="fullInvSearch" placeholder="Поиск предмета" oninput="filterFullInventory()"><select class="filter" id="fullInvSort" onchange="filterFullInventory()"><option value="default">Сортировка</option><option value="asc">По возрастанию цены</option><option value="desc">По убыванию цены</option></select></div>
-      <div class="inventory-grid" id="fullInventoryGrid">${items.map(item=>itemCard(item,{selected:item.id===state.sourceId,click:`selectSource('${item.id}');navigate('upgrader')`})).join('')}</div>
+      <div class="inventory-grid" id="fullInventoryGrid">${items.length ? items.map(item=>itemCard(item,{selected:item.id===state.sourceId,click:`selectSource('${item.id}');navigate('upgrader')`})).join('') : `<div class="empty-state">Инвентарь пока пуст</div>`}</div>
     </section>
   </main>`;
 }
@@ -495,98 +570,134 @@ function filterFullInventory() {
 }
 
 function profilePage() {
-  const wins = state.history.filter(item=>item.win).length;
+  const wins = state.account?.uw || 0;
   const telegramUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
   const avatar = telegramUser?.photo_url
     ? `<img src="${escapeHtml(telegramUser.photo_url)}" alt="" style="width:82px;height:82px;border-radius:24px;object-fit:cover;border:1px solid rgba(255,255,255,.10)">`
     : `<div class="profile-avatar">🦊</div>`;
-  const name = telegramUser?.first_name ? `${telegramUser.first_name}${telegramUser.last_name ? ' '+telegramUser.last_name : ''}` : 'Alex Zov';
+  const name = state.account?.name || (telegramUser?.first_name ? `${telegramUser.first_name}${telegramUser.last_name ? ' '+telegramUser.last_name : ''}` : state.account?.username || 'Игрок');
+  const operations = state.operations.filter(operation => operation.username === state.account?.username).slice(0,8);
   return `<main class="main page-enter">
     <div class="page-title"><div><h1>Профиль</h1><p>Личный кабинет игрока</p></div></div>
     <section class="profile-grid">
-      <article class="profile-card"><div class="profile-main">${avatar}<div><div class="profile-name">${escapeHtml(name)}</div><div class="profile-id">ID ${telegramUser?.id || '8842'} · Игрок ZovUp</div></div></div>
-        <div class="stats-grid"><div class="stat"><span>Демо-баланс</span><strong>${formatBalance(state.balance)}</strong></div><div class="stat"><span>Предметов</span><strong>${state.sourceInventory.length}</strong></div><div class="stat"><span>Побед</span><strong>${wins}</strong></div></div>
-        <button class="primary" style="width:100%;margin-top:16px" onclick="toast('Редактирование профиля доступно в демо-режиме')">Редактировать профиль</button>
+      <article class="profile-card"><div class="profile-main">${avatar}<div><div class="profile-name">${escapeHtml(name)}</div><div class="profile-id">ID ${telegramUser?.id || state.account?.telegramId || '—'} · Игрок ZovUp</div></div></div>
+        <div class="stats-grid"><div class="stat"><span>Баланс</span><strong>${formatBalance(state.balance)}</strong></div><div class="stat"><span>Предметов</span><strong>${state.sourceInventory.length}</strong></div><div class="stat"><span>Побед</span><strong>${wins}</strong></div></div>
+        <button class="primary" style="width:100%;margin-top:16px" onclick="navigate('settings')">Настройки</button>
       </article>
-      <article class="history-card"><div class="inventory-head"><h2>История операций</h2><span>Демо</span></div>${state.history.slice(0,8).map(operation=>`<div class="history-row"><div class="history-icon">${operation.win?'✦':'◈'}</div><div><b>${escapeHtml(operation.item)}</b><br><small>${operation.user}</small></div><small>${operation.time}</small><b class="${operation.win?'win':'lose'}">${operation.win?'Успех':'Неудача'} · ★ ${format(operation.value)}</b></div>`).join('')}
+      <article class="history-card"><div class="inventory-head"><h2>История операций</h2><span>${operations.length}</span></div>${operations.map(operation=>`<div class="history-row"><div class="history-icon">${operation.won?'✦':'◈'}</div><div><b>${escapeHtml(operation.gift_name)}</b><br><small>${escapeHtml(operation.display_name || 'Игрок')}</small></div><b class="${operation.won?'win':'lose'}">${operation.type==='case'?'Кейс':operation.won?'Успех':'Неудача'} · ${formatPrice(operation.value)}</b></div>`).join('')}
+        ${operations.length ? '' : '<div class="empty-state">История операций пока пуста</div>'}
       </article>
     </section>
   </main>`;
 }
 
-function bonusPage() {
-  const bonuses = [
-    {icon:'☀️',title:'Ежедневный бонус',text:'Получите демонстрационную награду за ежедневный вход.',reward:state.bonuses.dailyAmount,accent:'#FFC83D',cooldown:state.bonuses.dailyCooldownHours,type:'daily'},
-    {icon:'⚡',title:'Бонус за активность',text:'Награда за активность и предварительные апгрейды.',reward:state.bonuses.activityAmount,accent:'#39C9FF',cooldown:24,type:'activity'},
-    {icon:'♟️',title:'Бонус за приглашение',text:'Демонстрационная награда за друга в ZovUp.',reward:state.bonuses.inviteAmount,accent:'#7652FF',cooldown:24,type:'invite'}
-  ];
-  return `<main class="main page-enter">
-    <div class="page-title"><div><h1>Бонусы</h1><p>Демонстрационные награды платформы</p></div></div>
-    <section class="bonus-grid">${bonuses.map((bonus,index)=>`<article class="bonus-card" style="--accent:${bonus.accent}">
-      <div class="bonus-icon">${bonus.icon}</div><h3>${bonus.title}</h3><p>${bonus.text}</p><div class="item-price">+★ ${format(bonus.reward)}</div>
-      <button class="primary" onclick="claimBonus('${bonus.type}')">${bonusTimerText(bonus.type,bonus.cooldown)}</button>
-    </article>`).join('')}</section>
-  </main>`;
-}
-
-function bonusTimerText(type,cooldownHours) {
-  const claimedAt = state.bonusClaims[type];
-  if (!claimedAt) return 'Получить бонус';
-  const remaining = cooldownHours * 3600000 - (Date.now() - new Date(claimedAt).getTime());
-  if (remaining <= 0) return 'Получить бонус';
-  const totalMinutes = Math.ceil(remaining / 60000);
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  return `Через ${hours}ч ${minutes}м`;
-}
-
 function casesPage() {
   const cases = state.realCases;
   return `<main class="main page-enter"><div class="page-title"><div><h1>Кейсы</h1><p>Выбирайте кейс и получайте виртуальный предмет</p></div></div>
-  ${cases.length ? `<section class="popular-grid">${cases.map(box => `<article class="item-card" style="--rarity:#7652FF;cursor:pointer" onclick="openRealCase('${box.id}')"><div class="item-visual">${box.hasPreview ? `<img src="/api/cases/${encodeURIComponent(box.id)}/preview" alt="" style="width:100px;height:100px;object-fit:contain">` : '🎁'}</div><b class="item-name">${escapeHtml(box.name)}</b><div class="item-meta"><span>Кейс</span><span class="item-price">★ ${format(box.price)}</span></div></article>`).join('')}</section>` : `<section class="empty-state" style="height:260px">Кейсов пока нет. Администратор может создать кейс в админ-панели.</section>`}</main>`;
+  ${cases.length ? `<section class="popular-grid">${cases.map(box => `<article class="item-card" style="--rarity:#7652FF;cursor:pointer" onclick="openCaseDetail('${box.id}')"><div class="item-visual">${box.hasPreview ? `<img src="/api/cases/${encodeURIComponent(box.id)}/preview" alt="" style="width:100px;height:100px;object-fit:contain">` : '🎁'}</div><b class="item-name">${escapeHtml(box.name)}</b><div class="item-meta"><span>Кейс</span><span class="item-price">${formatPrice(box.price)}</span></div></article>`).join('')}</section>` : `<section class="empty-state" style="height:260px">Кейсов пока нет. Администратор может создать кейс в админ-панели.</section>`}</main>`;
 }
 
-async function openRealCase(id) {
+function openCaseDetail(id) {
+  state.selectedCaseId = id;
+  state.view = 'case-detail';
+  render();
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+
+function caseDetailPage() {
+  const box = state.realCases.find(item => item.id === state.selectedCaseId);
+  if (!box) return `<main class="main page-enter"><button class="select-btn" onclick="navigate('cases')">← К кейсам</button><div class="empty-state">Кейс не найден</div></main>`;
+  const totalWeight = box.items.reduce((sum, [,weight]) => sum + Number(weight), 0);
+  const drops = box.items.map(([id,weight]) => ({
+    gift:state.gifts.find(item => item.id === id),
+    item:itemById(id),
+    chance:totalWeight ? Number(weight) / totalWeight * 100 : 0,
+  })).filter(drop => drop.gift && drop.item);
+  const affordable = state.balance >= box.price * state.caseQuantity;
+  return `<main class="main page-enter">
+    <button class="case-back" onclick="navigate('cases')">← Все кейсы</button>
+    <section class="case-detail">
+      <div class="case-detail-cover">${box.hasPreview ? `<img src="/api/cases/${encodeURIComponent(box.id)}/preview" alt="${escapeHtml(box.name)}">` : '<span>🎁</span>'}</div>
+      <div class="case-detail-info">
+        <div class="eyebrow">Содержимое кейса</div><h1>${escapeHtml(box.name)}</h1>
+        <p>Шанс каждого предмета показан отдельно. Стоимость открытия списывается с баланса.</p>
+        <div class="case-price">${formatPrice(box.price)} <small>за кейс</small></div>
+        <div class="case-controls">
+          <div class="case-quantity"><span>Количество</span><button onclick="setCaseQuantity(1)" class="${state.caseQuantity===1?'active':''}">1</button><button onclick="setCaseQuantity(2)" class="${state.caseQuantity===2?'active':''}">2</button></div>
+          <button class="lightning-toggle ${state.quickSpin?'active':''}" aria-pressed="${state.quickSpin}" onclick="toggleQuickSpin()"><span>ϟ</span> Быстрая прокрутка</button>
+        </div>
+        <button class="primary case-open-button" onclick="openRealCase('${box.id}',${state.caseQuantity})" ${state.opening||!affordable?'disabled':''}>${state.opening?'Открываем…':`Открыть за ${formatPrice(box.price * state.caseQuantity)}`}</button>
+        <div class="control-label">${affordable ? `Баланс: ${formatBalance(state.balance)}` : 'Недостаточно средств на балансе'}</div>
+      </div>
+    </section>
+    <div class="section-head"><h2>Шансы выпадения</h2><span class="control-label">${drops.length} предметов</span></div>
+    <section class="item-grid case-drops">${drops.map(({gift,item,chance})=>`<article class="item-card" style="--rarity:${RARITY_COLORS[item.rarity]}"><div class="item-visual">${gift.custom?customGiftVisual(gift,72):item.emoji}</div><b class="item-name">${escapeHtml(item.name)}</b><div class="item-meta"><span>${item.rarity}</span><b class="item-price">${chance.toFixed(2)}%</b></div><div class="case-drop-value">${formatPrice(item.value)}</div></article>`).join('')}</section>
+  </main>`;
+}
+
+function setCaseQuantity(count) {
+  state.caseQuantity = count === 2 ? 2 : 1;
+  render();
+}
+
+function toggleQuickSpin() {
+  state.quickSpin = !state.quickSpin;
+  render();
+}
+
+async function openRealCase(id, count = state.caseQuantity) {
   if (state.opening) return;
   const box = state.realCases.find(item => item.id === id);
   if (!box) { toast('Кейс не найден'); return; }
   if (!state.apiReady) { toast('Откройте приложение через Telegram'); return; }
+  if (!Number.isInteger(count) || count < 1 || count > 2) { toast('Можно открыть не более двух кейсов'); return; }
+  if (state.balance < box.price * count) { toast('Недостаточно средств на балансе'); return; }
   state.opening = true;
+  render();
   try {
-    const result = await api('/api/cases/open', { caseId:id });
+    const result = await api('/api/cases/open', { caseId:id, count });
     applyServerState(result);
-    const gift = state.gifts.find(item => item.id === result.prizeId);
-    showCaseReel(gift || {n:'Подарок',v:box.price,custom:false}, box);
-    setTimeout(() => {
-      state.opening = false;
-      state.operations.unshift({ type:'case', display_name:'Вы', gift_id:gift?.id || null, gift_name:gift?.n || 'Подарок', value:gift?.v || box.price, won:true });
-      persist();
-      render();
-      showResultModal(true, {name:gift?.n || 'Подарок', emoji:'✦', value:gift?.v || box.price});
-    }, 4900);
+    const prizeIds = result.prizeIds || [result.prizeId];
+    const prizes = prizeIds.map(prizeId => state.gifts.find(item => item.id === prizeId)).filter(Boolean);
+    showCaseReel(prizes, box, state.quickSpin);
+    await new Promise(resolve => setTimeout(resolve, state.quickSpin ? 1050 : 5000));
+    state.opening = false;
+    render();
+    showCaseResultsModal(prizes);
   } catch (error) {
     state.opening = false;
+    render();
     toast(error.message);
   }
 }
 
-function showCaseReel(gift, box) {
+function showCaseReel(prizes, box, quick = false) {
   let pool = (box.items || []).map(([id]) => state.gifts.find(item => item.id === id)).filter(Boolean);
-  if (!pool.length) pool = [gift];
-  const reel = [];
-  while (reel.length < 36) reel.push(...pool);
-  reel.splice(34, reel.length - 34, gift);
+  if (!pool.length) pool = prizes;
   const backdrop = document.createElement('div');
-  backdrop.className = 'modal-backdrop';
-  backdrop.innerHTML = `<div class="modal case-reel-modal"><div class="modal-head"><h2>${escapeHtml(box.name)}</h2></div><div class="case-reel-wrap"><div class="case-reel-marker"></div><div class="case-reel-track">${reel.slice(0,36).map(item=>`<div class="case-reel-item">${item.custom?customGiftVisual(item,70):'<span>✦</span>'}<b>${escapeHtml(item.n)}</b><small>★ ${format(item.v)}</small></div>`).join('')}</div></div></div>`;
+  backdrop.className = `modal-backdrop case-opening ${quick?'quick':''}`;
+  backdrop.innerHTML = `<div class="modal case-reel-modal"><div class="modal-head"><h2>${escapeHtml(box.name)} · ${prizes.length} ${prizes.length===1?'открытие':'открытия'}</h2></div>${prizes.map((prize,index)=>{
+    const reel = [];
+    while (reel.length < 35) reel.push(...pool);
+    reel.splice(34, reel.length - 34, prize);
+    return `<div class="case-reel-wrap"><div class="case-reel-marker"></div><div class="case-reel-track" data-result="${index}">${reel.slice(0,35).map(item=>`<div class="case-reel-item">${giftVisual(item,70)}<b>${escapeHtml(item.n)}</b><small>${formatPrice(item.v)}</small></div>`).join('')}</div></div>`;
+  }).join('')}</div>`;
   document.body.appendChild(backdrop);
   initCustomGifts(backdrop);
-  const track = $('.case-reel-track', backdrop);
-  const reelWrap = $('.case-reel-wrap', backdrop);
-  requestAnimationFrame(() => {
-    track.style.transform = `translateX(${-34 * 116 + reelWrap.clientWidth / 2}px)`;
+  $$('.case-reel-track',backdrop).forEach(track => {
+    const reelWrap = track.parentElement;
+    requestAnimationFrame(() => { track.style.transform = `translateX(${-34 * 116 - 58 + reelWrap.clientWidth / 2}px)`; });
   });
-  setTimeout(() => backdrop.remove(), 5000);
+  window.setTimeout(() => backdrop.remove(), quick ? 1100 : 5100);
+}
+
+function showCaseResultsModal(prizes) {
+  const backdrop = document.createElement('div');
+  backdrop.className = 'modal-backdrop';
+  backdrop.innerHTML = `<div class="modal"><div class="modal-head"><h2>${prizes.length===1?'Ваш подарок':'Результаты открытия'}</h2><button class="modal-close" onclick="closeModal()">×</button></div><div class="modal-grid">${prizes.map(gift=>`<article class="item-card" style="--rarity:#39C9FF"><div class="item-visual">${giftVisual(gift,72)}</div><b class="item-name">${escapeHtml(gift.n)}</b><div class="item-meta"><span>Получено</span><b class="item-price">${formatPrice(gift.v)}</b></div></article>`).join('')}</div><button class="primary" style="margin:16px" onclick="closeModal()">Продолжить</button></div>`;
+  document.body.appendChild(backdrop);
+  backdrop.onclick = event => { if(event.target === backdrop) closeModal(); };
+  initCustomGifts(backdrop);
 }
 
 function settingsPage() {
@@ -601,38 +712,81 @@ function saveSettings() {
   document.documentElement.lang = state.language;
   persist();
   render();
-  toast(state.language === 'ru' ? 'Настройки сохранены' : 'Settings saved');
+  toast('Настройки сохранены');
+}
+
+async function saveAdminSettings() {
+  const online = Number($('#adminOnline')?.value);
+  const dailyAmount = Number($('#adminDailyAmount')?.value);
+  const dailyCooldownHours = Number($('#adminDailyHours')?.value);
+  const activityAmount = Number($('#adminActivityAmount')?.value);
+  const inviteAmount = Number($('#adminInviteAmount')?.value);
+  if (![online,dailyAmount,dailyCooldownHours,activityAmount,inviteAmount].every(Number.isSafeInteger)
+    || online < 0 || dailyAmount < 0 || dailyCooldownHours < 1 || activityAmount < 0 || inviteAmount < 0) {
+    toast('Проверьте значения настроек');
+    return;
+  }
+  try {
+    applyServerState(await api('/api/admin/settings', {online,dailyAmount,dailyCooldownHours,activityAmount,inviteAmount}));
+    render();
+    toast('Настройки сохранены');
+  } catch (error) { toast(error.message); }
 }
 
 function adminPage() {
-  return `<main class="main page-enter"><div class="page-title"><div><h1>Админ-панель</h1><p>Настройки платформы и демо-бонусов</p></div></div>
+  return `<main class="main page-enter"><div class="page-title"><div><h1>Админ-панель</h1><p>Управление платформой, аккаунтами и кейсами</p></div></div>
   <section class="profile-card"><h2 style="font-size:17px">Основные настройки</h2><div class="tools three"><div><label>Онлайн</label><input class="search" id="adminOnline" type="number" min="0" value="${state.online}"></div><div><label>Ежедневный бонус ★</label><input class="search" id="adminDailyAmount" type="number" min="0" value="${state.bonuses.dailyAmount}"></div><div><label>Таймер часов</label><input class="search" id="adminDailyHours" type="number" min="1" value="${state.bonuses.dailyCooldownHours}"></div></div><div class="tools" style="grid-template-columns:1fr 1fr;margin-top:10px"><div><label>Бонус активности ★</label><input class="search" id="adminActivityAmount" type="number" min="0" value="${state.bonuses.activityAmount}"></div><div><label>Бонус приглашения ★</label><input class="search" id="adminInviteAmount" type="number" min="0" value="${state.bonuses.inviteAmount}"></div></div><button class="primary" style="margin-top:14px" onclick="saveAdminSettings()">Сохранить настройки</button></section>
-  <section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Создать кейс</h2><div class="tools"><input class="search" id="adminCaseName" placeholder="Название кейса"><input class="search" id="adminCasePrice" type="number" min="1" placeholder="Цена в ★"></div><label for="adminCasePreview">Аватарка кейса (PNG, JPG или WebP)</label><input class="search" id="adminCasePreview" type="file" accept="image/png,image/jpeg,image/webp" onchange="previewAdminCase(this)" style="padding:8px"><div id="adminCasePreviewBox" style="margin:8px 0"></div><label>Подарки и вес шанса</label><div class="tools three" style="grid-template-columns:repeat(2,minmax(0,1fr));height:220px;overflow:auto">${state.gifts.map(gift=>`<label class="gr"><input type="checkbox" id="adminGift_${gift.id}"><span style="flex:1">${escapeHtml(gift.n)} · ★ ${format(gift.v)}</span><input class="search" id="adminWeight_${gift.id}" type="number" min="0.00001" value="10" style="width:90px"></label>`).join('')}</div><button class="primary" style="margin-top:12px" onclick="createAdminCase()">Создать кейс</button></section>
-  <section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Добавить кастомный подарок</h2><div class="tools"><input class="search" id="adminCustomUrl" placeholder="t.me/nft/название"><input class="search" id="adminCustomValue" type="number" min="1" placeholder="Стоимость в ★"></div><button class="primary" style="margin-top:12px" onclick="addCustomGift()">Добавить подарок</button></section>
-  ${state.realCases.length ? `<section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Существующие кейсы</h2>${state.realCases.map(box=>`<div class="gr"><b style="flex:1">${escapeHtml(box.name)} · ★ ${format(box.price)}</b><button class="dng" onclick="deleteAdminCase('${box.id}')">Удалить</button></div>`).join('')}</section>` : ''}
+  <section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Выдать пользователю</h2><input class="search" id="grantSearch" placeholder="Поиск аккаунта" oninput="filterAdminAccounts()"><div class="grant-account-list" id="grantAccounts">${adminAccountRows()}</div>
+    ${state.grantAccount ? `<p class="control-label">Выбран аккаунт: <b>${escapeHtml(state.adminAccounts.find(account=>account.username===state.grantAccount)?.display_name || state.grantAccount)}</b></p>` : ''}
+    <div class="tools three"><select class="filter" id="grantType" onchange="toggleGrantFields()"><option value="stars">Выдать звёзды</option><option value="gift">Выдать подарок</option></select><input class="search" id="grantAmount" type="number" min="1" step="1" placeholder="Количество звёзд"><select class="filter" id="grantGift" style="display:none">${state.gifts.map(gift=>`<option value="${escapeHtml(gift.id)}">${escapeHtml(gift.n)} · ${formatPrice(gift.v)}</option>`).join('')}</select><input class="search" id="grantCount" type="number" min="1" max="1000" value="1" style="display:none" placeholder="Количество подарков"></div>
+    <button class="primary" style="margin-top:12px" onclick="issueToAccount()">Выдать</button>
+  </section>
+  <section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Создать кейс</h2><div class="tools"><input class="search" id="adminCaseName" placeholder="Название кейса"><input class="search" id="adminCasePrice" type="number" min="${state.currency==='usd'?'0.01':'1'}" step="${state.currency==='usd'?'0.01':'1'}" placeholder="Цена (${state.currency==='usd'?'$':'★'})"></div><label for="adminCasePreview">Аватарка кейса (PNG, JPG или WebP)</label><input class="search" id="adminCasePreview" type="file" accept="image/png,image/jpeg,image/webp" onchange="previewAdminCase(this)" style="padding:8px"><div id="adminCasePreviewBox" style="margin:8px 0"></div><label>Подарки и вес шанса</label><div class="tools three" style="grid-template-columns:repeat(2,minmax(0,1fr));height:220px;overflow:auto">${state.gifts.map(gift=>`<label class="gr"><input type="checkbox" id="adminGift_${gift.id}"><span style="flex:1">${escapeHtml(gift.n)} · ${formatPrice(gift.v)}</span><input class="search" id="adminWeight_${gift.id}" type="number" min="0.00001" value="10" style="width:90px"></label>`).join('')}</div><button class="primary" style="margin-top:12px" onclick="createAdminCase()">Создать кейс</button></section>
+  <section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Добавить кастомный подарок</h2><div class="tools"><input class="search" id="adminCustomUrl" placeholder="t.me/nft/название"><input class="search" id="adminCustomValue" type="number" min="${state.currency==='usd'?'0.01':'1'}" step="${state.currency==='usd'?'0.01':'1'}" placeholder="Стоимость (${state.currency==='usd'?'$':'★'})"></div><button class="primary" style="margin-top:12px" onclick="addCustomGift()">Добавить подарок</button></section>
+  ${state.realCases.length ? `<section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Существующие кейсы</h2>${state.realCases.map(box=>`<div class="gr"><b style="flex:1">${escapeHtml(box.name)} · ${formatPrice(box.price)}</b><button class="dng" onclick="deleteAdminCase('${box.id}')">Удалить</button></div>`).join('')}</section>` : ''}
   </main>`;
 }
 
-function saveAdminSettings() {
-  state.online = Math.max(0, Number($('#adminOnline').value) || 0);
-  state.bonuses = {
-    dailyAmount:Math.max(0,Number($('#adminDailyAmount').value)||0),
-    dailyCooldownHours:Math.max(1,Number($('#adminDailyHours').value)||24),
-    activityAmount:Math.max(0,Number($('#adminActivityAmount').value)||0),
-    inviteAmount:Math.max(0,Number($('#adminInviteAmount').value)||0)
-  };
-  persist();
+function adminAccountRows(accounts = state.adminAccounts) {
+  if (!accounts.length) return `<div class="empty-state">Аккаунты не найдены</div>`;
+  return accounts.slice(0,12).map(account=>`<button class="grant-account" onclick="selectGrantAccount('${escapeHtml(account.username)}')"><b>${escapeHtml(account.display_name || account.username)}</b><small>@${escapeHtml(account.telegram_username || account.username)} · ${formatBalance(account.balance)}</small></button>`).join('');
+}
+
+function filterAdminAccounts() {
+  const query = ($('#grantSearch')?.value || '').trim().toLowerCase();
+  const accounts = state.adminAccounts.filter(account =>
+    `${account.username} ${account.display_name} ${account.telegram_username || ''}`.toLowerCase().includes(query));
+  $('#grantAccounts').innerHTML = adminAccountRows(accounts);
+}
+
+function selectGrantAccount(username) {
+  state.grantAccount = username;
   render();
-  toast('Настройки сохранены');
-  if (state.apiReady) {
-    api('/api/admin/settings', {
-      online:state.online,
-      dailyAmount:state.bonuses.dailyAmount,
-      dailyCooldownHours:state.bonuses.dailyCooldownHours,
-      activityAmount:state.bonuses.activityAmount,
-      inviteAmount:state.bonuses.inviteAmount,
-    }).then(applyServerState).catch(error => toast(error.message));
-  }
+}
+
+function toggleGrantFields() {
+  const giftMode = $('#grantType')?.value === 'gift';
+  $('#grantAmount').style.display = giftMode ? 'none' : '';
+  $('#grantGift').style.display = giftMode ? '' : 'none';
+  $('#grantCount').style.display = giftMode ? '' : 'none';
+}
+
+async function issueToAccount() {
+  if (!state.grantAccount) { toast('Сначала выберите аккаунт'); return; }
+  const type = $('#grantType')?.value;
+  try {
+    if (type === 'gift') {
+      const count = Number($('#grantCount')?.value);
+      if (!Number.isSafeInteger(count) || count < 1 || count > 1000) { toast('Количество подарков: от 1 до 1000'); return; }
+      await api(`/api/admin/accounts/${encodeURIComponent(state.grantAccount)}/gift`, {giftId:$('#grantGift').value,count});
+    } else {
+      const amount = Number($('#grantAmount')?.value);
+      if (!Number.isSafeInteger(amount) || amount < 1) { toast('Введите количество целых звёзд'); return; }
+      await api(`/api/admin/accounts/${encodeURIComponent(state.grantAccount)}/stars`, {amount});
+    }
+    toast('Выдача выполнена');
+    await loadAdminAccounts();
+  } catch (error) { toast(error.message); }
 }
 
 function previewAdminCase(input) {
@@ -653,7 +807,7 @@ function previewAdminCase(input) {
 
 async function createAdminCase() {
   const name = $('#adminCaseName')?.value.trim();
-  const price = Number($('#adminCasePrice')?.value);
+  const price = currencyInputToStars($('#adminCasePrice')?.value);
   const items = state.gifts.filter(gift => $(`#adminGift_${gift.id}`)?.checked)
     .map(gift => [gift.id, Number($(`#adminWeight_${gift.id}`)?.value)]);
   if (!name) { toast('Введите название кейса'); return; }
@@ -667,7 +821,7 @@ async function createAdminCase() {
 
 async function addCustomGift() {
   const url = $('#adminCustomUrl')?.value.trim();
-  const value = Number($('#adminCustomValue')?.value);
+  const value = currencyInputToStars($('#adminCustomValue')?.value);
   if (!url) { toast('Введите ссылку t.me/nft'); return; }
   if (!Number.isSafeInteger(value) || value < 1) { toast('Введите корректную стоимость'); return; }
   try {
@@ -684,48 +838,37 @@ async function deleteAdminCase(id) {
   } catch (error) { toast(error.message); }
 }
 
-function claimBonus(type) {
-  const bonuses = state.bonuses;
-  const bonus = type === 'daily' ? bonuses.dailyAmount : type === 'activity' ? bonuses.activityAmount : bonuses.inviteAmount;
-  const cooldown = type === 'daily' ? bonuses.dailyCooldownHours : 24;
-  const current = state.bonusClaims[type];
-  if (current && Date.now() - new Date(current).getTime() < cooldown * 3600000) {
-    toast(bonusTimerText(type,cooldown)); return;
-  }
-  state.balance += bonus;
-  state.bonusClaims[type] = new Date().toISOString();
-  state.operations.unshift({ type:'bonus', display_name:'Вы', gift_name:'Демо-бонус', value:bonus, won:true });
-  persist();
-  if (state.apiReady) api('/api/bonuses/claim',{type}).then(applyServerState).catch(error=>toast(error.message));
-  render();
-  toast(`Бонус получен: +★ ${format(bonus)}`);
-}
-
 function footer() {
-  return `<footer class="footer"><span>ZovUp · Демонстрационная игровая платформа</span><span>Все предметы и операции виртуальны</span></footer>`;
+  return `<footer class="footer"><span>ZovUp · Игровая платформа</span><span>Виртуальные предметы и операции</span></footer>`;
 }
 
 function render() {
   closeModal();
+  if (!state.apiReady) {
+    const body = !state.authResolved
+      ? `<main class="main auth-state"><div class="auth-spinner"></div><h1>Подключаем аккаунт</h1><p>Загружаем баланс, предметы и кейсы.</p></main>`
+      : `<main class="main auth-state"><div class="auth-mark">ZV</div><h1>Откройте ZovUp в Telegram</h1><p>${escapeHtml(state.authError || 'Для доступа к балансу и предметам войдите через Telegram Mini App.')}</p></main>`;
+    $('#app').innerHTML = `<div class="shell">${body}</div>`;
+    return;
+  }
   const page = state.view==='home'?homePage():
     state.view==='upgrader'?upgraderPage():
     state.view==='inventory'?inventoryPage():
-    state.view==='items'?itemsPage():
     state.view==='profile'?profilePage():
     state.view==='cases'?casesPage():
+    state.view==='case-detail'?caseDetailPage():
     state.view==='settings'?settingsPage():
-    state.view==='admin'?adminPage():
-    bonusPage();
+    state.view==='admin'&&state.isAdmin?adminPage():homePage();
   $('#app').innerHTML = `<div class="shell">${header()}${page}${footer()}</div>`;
   if(window.lucide) window.lucide.createIcons();
   initCustomGifts($('#app'));
 }
 
 window.navigate = navigate;
-window.topUp = topUp;
 window.toggleProfileMenu = toggleProfileMenu;
 window.setCategory = setCategory;
 window.setChance = setChance;
+window.setUpgradeBalance = setUpgradeBalance;
 window.setMultiplier = setMultiplier;
 window.resetUpgrade = resetUpgrade;
 window.previewUpgrade = previewUpgrade;
@@ -737,17 +880,21 @@ window.openSelector = openSelector;
 window.filterModal = filterModal;
 window.selectFromModal = selectFromModal;
 window.closeModal = closeModal;
-window.filterCatalog = filterCatalog;
-window.openItem = openItem;
 window.filterFullInventory = filterFullInventory;
-window.claimBonus = claimBonus;
 window.openRealCase = openRealCase;
+window.openCaseDetail = openCaseDetail;
+window.setCaseQuantity = setCaseQuantity;
+window.toggleQuickSpin = toggleQuickSpin;
 window.previewAdminCase = previewAdminCase;
 window.createAdminCase = createAdminCase;
 window.addCustomGift = addCustomGift;
 window.deleteAdminCase = deleteAdminCase;
 window.saveSettings = saveSettings;
 window.saveAdminSettings = saveAdminSettings;
+window.filterAdminAccounts = filterAdminAccounts;
+window.selectGrantAccount = selectGrantAccount;
+window.toggleGrantFields = toggleGrantFields;
+window.issueToAccount = issueToAccount;
 
 document.addEventListener('click', event => {
   if(state.profileMenu && !event.target.closest('.header-actions,.profile-menu')) {
@@ -764,9 +911,15 @@ async function initApp() {
       : await api('/api/state');
     applyServerState(data);
     state.apiReady = true;
+    if (state.isAdmin) {
+      try { state.adminAccounts = (await api('/api/admin/accounts')).accounts || []; }
+      catch (error) { console.error('ZovUp: admin accounts unavailable', error); }
+    }
   } catch (error) {
     console.warn('ZovUp: данные сервера недоступны', error);
+    state.authError = error.message;
   } finally {
+    state.authResolved = true;
     render();
   }
 }
