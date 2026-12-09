@@ -545,17 +545,35 @@ async function openRealCase(id) {
     const result = await api('/api/cases/open', { caseId:id });
     applyServerState(result);
     const gift = (state.gifts || []).find(item => item.id === result.prizeId);
+    showCaseReel(gift, box);
     setTimeout(() => {
       state.opening = false;
       state.operations.unshift({ type:'case', display_name:'Вы', gift_name:gift?.n || 'Подарок', value:gift?.v || box.price, won:true });
       persist();
       render();
       showResultModal(true, { name:gift?.n || 'Подарок', emoji:gift?.custom ? '🎁' : '✦', value:gift?.v || box.price });
-    }, 1700);
+    }, 4900);
   } catch (error) {
     state.opening = false;
     toast(error.message);
   }
+}
+
+function showCaseReel(gift, box) {
+  const prizes = (box.items || []).map(([id]) => (state.gifts || []).find(item => item.id === id)).filter(Boolean);
+  if (!prizes.length) prizes.push(gift || {n:'Подарок',v:box.price});
+  const reelPool = prizes.length ? [...prizes] : [{n:'Подарок',v:box.price}];
+  while (prizes.length < 36) prizes.push(reelPool[prizes.length % reelPool.length]);
+  prizes[34] = gift || prizes.at(-1);
+  const backdrop = document.createElement('div');
+  backdrop.className = 'modal-backdrop';
+  backdrop.innerHTML = `<div class="modal case-reel-modal"><div class="modal-head"><h2>${escapeHtml(box.name)}</h2></div><div class="case-reel-wrap"><div class="case-reel-marker"></div><div class="case-reel-track">${prizes.map(item=>`<div class="case-reel-item"><span>${item.custom?'🎁':'✦'}</span><b>${escapeHtml(item.n)}</b><small>★ ${format(item.v)}</small></div>`).join('')}</div></div></div>`;
+  document.body.appendChild(backdrop);
+  const track = $('.case-reel-track', backdrop);
+  requestAnimationFrame(() => {
+    track.style.transform = `translateX(${-34 * 116 + 116}px)`;
+  });
+  setTimeout(() => backdrop.remove(), 5000);
 }
 
 function settingsPage() {

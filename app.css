@@ -131,6 +131,14 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .home-game-overlay { position:absolute; left:0; right:0; bottom:0; display:flex; flex-direction:column; padding:14px 18px; background:linear-gradient(transparent,rgba(12,15,31,.92)); }
 .home-game-overlay span { color:var(--cyan); font-size:11px; text-transform:uppercase; letter-spacing:1.5px; }
 .home-game-overlay b { font:800 18px Unbounded,sans-serif; }
+.case-reel-modal { width:min(760px,100%); }
+.case-reel-wrap { position:relative; height:190px; overflow:hidden; background:rgba(7,9,20,.38); }
+.case-reel-marker { position:absolute; z-index:3; left:50%; top:12px; bottom:12px; width:3px; transform:translateX(-50%); border-radius:3px; background:var(--gold); box-shadow:0 0 18px rgba(255,200,61,.7); }
+.case-reel-track { height:190px; display:flex; align-items:center; width:max-content; will-change:transform; transition:transform 4.8s cubic-bezier(.12,.72,.12,1); transform:translateX(0); }
+.case-reel-item { width:116px; height:150px; flex:none; display:flex; flex-direction:column; align-items:center; justify-content:center; margin:0 0; border-left:1px solid var(--border); border-right:1px solid var(--border); background:rgba(37,43,69,.82); }
+.case-reel-item span { height:70px; display:grid; place-items:center; font-size:52px; }
+.case-reel-item b { max-width:100px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; }
+.case-reel-item small { color:var(--gold); margin-top:4px; }
 .item-card {
   --rarity:#9DA8C7;
   position:relative; min-width:0; min-height:178px; overflow:hidden;
