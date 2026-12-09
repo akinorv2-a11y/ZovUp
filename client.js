@@ -783,10 +783,10 @@ function openInventoryPreview(index) {
     <div class="inventory-preview-content">
       <div class="inventory-preview-visual">${giftVisual(gift || item,240)}</div>
       <b class="item-name">${escapeHtml(item.name)}</b>
-      <div class="item-meta">${rarityChip(item)}<span class="item-price">${formatPrice(item.value)}</span></div>
+      <div class="item-meta">${rarityChip(item)}</div>
       <div class="inventory-item-actions has-item-actions">
         <button onclick="closeModal();upgradeInventoryItem(${index})">Улучшить</button>
-        <button class="sell-action" title="Продать за ${formatPrice(item.value)}" onclick="sellInventoryItem(${index})" ${state.sellingIndex===index?'disabled':''}>Продать</button>
+        <button class="sell-action" title="Продать за ${formatPrice(item.value)}" onclick="sellInventoryItem(${index})" ${state.sellingIndex===index?'disabled':''}>Продать за ${formatPrice(item.value)}</button>
         <button type="button" class="withdraw-action" title="Вывод" onclick="event.stopPropagation()">Вывод</button>
       </div>
     </div>
