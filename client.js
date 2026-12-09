@@ -19,12 +19,19 @@ const RARITY_COLORS = {
   'Эпический':'#7652FF', 'Легендарный':'#FFC83D', 'Мифический':'#FF526B'
 };
 const format = value => Number(value).toLocaleString('ru-RU');
+const USD_PER_STAR = 0.013;
 function formatPrice(stars) {
-  if (state.currency === 'usd') return '$' + (Number(stars) * 0.013).toFixed(2);
+  if (state.currency === 'usd') return '$' + (Number(stars) * USD_PER_STAR).toFixed(2);
   return '★ ' + format(stars);
 }
 function formatBalance(stars) {
   return formatPrice(stars);
+}
+function currencyInputToStars(value) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount <= 0) return NaN;
+  const stars = state.currency === 'usd' ? Math.round(amount / USD_PER_STAR) : amount;
+  return Number.isSafeInteger(stars) ? stars : NaN;
 }
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39'}[char]));
 function allItems() {
