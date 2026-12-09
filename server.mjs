@@ -140,11 +140,16 @@ function customGifts() {
   return db.prepare('SELECT id, name, value, upgrade_enabled FROM custom_gifts ORDER BY created_at, rowid').all()
     .map(gift => ({
       id: gift.id,
-      n: gift.name,
+      n: withoutGiftSerial(gift.name),
       v: Number(gift.value),
       custom: true,
       upgradeEnabled: Boolean(gift.upgrade_enabled),
     }));
+}
+
+function withoutGiftSerial(name) {
+  const original = String(name).trim();
+  return original.replace(/\s*(?:#|№|no\.?|nº)\s*\d+(?:\s*\/\s*\d+)?\s*$/iu, '').trim() || original;
 }
 
 function telegramUserFromInitData(initData) {
@@ -395,7 +400,7 @@ function getGift(id) {
   if (!customGift) throw httpError(400, 'Неизвестный подарок');
   return {
     id: customGift.id,
-    n: customGift.name,
+    n: withoutGiftSerial(customGift.name),
     v: Number(customGift.value),
     custom: true,
     upgradeEnabled: Boolean(customGift.upgrade_enabled),
@@ -467,7 +472,7 @@ async function importTelegramGift(urlValue) {
   const page = (await fetchBounded(sourceUrl, MAX_TELEGRAM_PAGE_BYTES, 'страницу подарка')).toString('utf8');
   const metaTags = page.match(/<meta\b[^>]*>/gi) || [];
   const titleTag = metaTags.find(tag => htmlAttribute(tag, 'property').toLowerCase() === 'og:title');
-  const name = htmlAttribute(titleTag || '', 'content').trim().slice(0, 64);
+  const name = withoutGiftSerial(htmlAttribute(titleTag || '', 'content').trim().slice(0, 64));
   const stickerSource = (page.match(/<source\b[^>]*>/gi) || []).find(tag =>
     htmlAttribute(tag, 'type').toLowerCase() === 'application/x-tgsticker');
   const animationUrl = htmlAttribute(stickerSource || '', 'srcset');

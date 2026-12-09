@@ -20,6 +20,11 @@ const RARITY_COLORS = {
 };
 const format = value => Number(value).toLocaleString('ru-RU');
 const USD_PER_STAR = 0.013;
+function withoutGiftSerial(name) {
+  const original = String(name).trim();
+  return original.replace(/\s*(?:#|№|no\.?|nº)\s*\d+(?:\s*\/\s*\d+)?\s*$/iu, '').trim() || original;
+}
+
 function formatPrice(stars) {
   if (state.currency === 'usd') return '$' + (Number(stars) * USD_PER_STAR).toFixed(2);
   return '★ ' + format(stars);
@@ -41,7 +46,7 @@ function allItems() {
     catalog.set(gift.id, {
       ...(existing || {}),
       id:gift.id,
-      name:gift.n,
+      name:gift.custom ? withoutGiftSerial(gift.n) : gift.n,
       value:gift.v,
       rarity:existing?.rarity || (gift.v >= 100000 ? 'Мифический' : gift.v >= 1000 ? 'Легендарный' : gift.v >= 100 ? 'Эпический' : gift.v >= 50 ? 'Редкий' : 'Обычный'),
       category:existing?.category || 'Предметы',
@@ -151,9 +156,10 @@ function applyServerState(data) {
     state.sourceIndexes = state.sourceIndexes.filter(index => Number.isInteger(index) && index >= 0 && index < state.sourceInventory.length).slice(0,3);
   }
   if (Array.isArray(data.cases)) state.realCases = data.cases;
-  if (Array.isArray(data.gifts)) state.gifts = data.gifts;
+  if (Array.isArray(data.gifts)) state.gifts = data.gifts.map(gift =>
+    gift.custom ? {...gift,n:withoutGiftSerial(gift.n)} : gift);
   if (Array.isArray(data.operations)) state.operations = data.operations.map(operation => ({
-    type:operation.type, username:operation.username, display_name:operation.display_name, gift_id:operation.gift_id, gift_name:operation.gift_name,
+    type:operation.type, username:operation.username, display_name:operation.display_name, gift_id:operation.gift_id, gift_name:withoutGiftSerial(operation.gift_name),
     value:operation.value, won:Boolean(operation.won),
   }));
   if (Number.isFinite(data.online)) state.online = data.online;
@@ -235,13 +241,13 @@ function itemCard(item, options = {}) {
 
 function inventoryInstanceCard(item,index,{selected=false,actions=false}={}) {
   const gift = state.gifts.find(candidate=>candidate.id===item.id);
-  return `<article class="item-card inventory-instance${selected?' selected':''}" style="--rarity:${RARITY_COLORS[item.rarity]}" ${actions?'':`onclick="toggleSourceIndex(${index})"`}>
+  return `<article class="item-card inventory-instance${selected?' selected':''}" style="--rarity:${RARITY_COLORS[item.rarity]}" ${actions?`onclick="openInventoryPreview(${index})"`:`onclick="toggleSourceIndex(${index})"`}>
     <div class="item-visual">${giftVisual(gift || item,156)}</div>
     <b class="item-name">${escapeHtml(item.name)}</b>
     <div class="item-meta">${rarityChip(item)}<span class="item-price">${formatPrice(item.value)}</span></div>
     <div class="inventory-item-actions">
       ${actions
-        ? `<button onclick="event.stopPropagation();upgradeInventoryItem(${index})">Улучшить</button><button class="sell-action" title="Продать за ${formatPrice(item.value)}" aria-label="Продать за ${formatPrice(item.value)}" onclick="event.stopPropagation();sellInventoryItem(${index})" ${state.sellingIndex===index?'disabled':''}>${state.sellingIndex===index?'Продаём…':'Продать'}</button><button type="button" class="withdraw-action" title="Вывод">Вывод</button>`
+        ? `<button onclick="event.stopPropagation();upgradeInventoryItem(${index})">Улучшить</button><button class="sell-action" title="Продать за ${formatPrice(item.value)}" aria-label="Продать за ${formatPrice(item.value)}" onclick="event.stopPropagation();sellInventoryItem(${index})" ${state.sellingIndex===index?'disabled':''}>${state.sellingIndex===index?'Продаём…':'Продать'}</button><button type="button" class="withdraw-action" title="Вывод" onclick="event.stopPropagation()">Вывод</button>`
         : `<button onclick="event.stopPropagation();toggleSourceIndex(${index})">${selected?'Убрать из ставки':'Добавить в ставку'}</button>`}
     </div>
   </article>`;
@@ -766,6 +772,30 @@ function filterFullInventory() {
   $('#fullInventoryGrid').innerHTML = items.length ? items.map(({item,index})=>inventoryInstanceCard(item,index,{actions:true})).join('') : `<div class="empty-state">Предметов нет</div>`;
 }
 
+function openInventoryPreview(index) {
+  const item = itemById(state.sourceInventory[index]);
+  if (!item) { toast('Предмет уже отсутствует в инвентаре'); return; }
+  const gift = state.gifts.find(candidate=>candidate.id===item.id);
+  const backdrop = document.createElement('div');
+  backdrop.className = 'modal-backdrop inventory-preview-backdrop';
+  backdrop.innerHTML = `<div class="modal inventory-preview-modal">
+    <div class="modal-head"><h2>Предмет в инвентаре</h2><button class="modal-close" onclick="closeModal()">×</button></div>
+    <div class="inventory-preview-content">
+      <div class="inventory-preview-visual">${giftVisual(gift || item,240)}</div>
+      <b class="item-name">${escapeHtml(item.name)}</b>
+      <div class="item-meta">${rarityChip(item)}<span class="item-price">${formatPrice(item.value)}</span></div>
+      <div class="inventory-item-actions">
+        <button onclick="closeModal();upgradeInventoryItem(${index})">Улучшить</button>
+        <button class="sell-action" title="Продать за ${formatPrice(item.value)}" onclick="sellInventoryItem(${index})" ${state.sellingIndex===index?'disabled':''}>Продать</button>
+        <button type="button" class="withdraw-action" title="Вывод" onclick="event.stopPropagation()">Вывод</button>
+      </div>
+    </div>
+  </div>`;
+  document.body.appendChild(backdrop);
+  backdrop.onclick = event => { if(event.target === backdrop) closeModal(); };
+  initCustomGifts(backdrop);
+}
+
 function upgradeInventoryItem(index) {
   if (!state.sourceInventory[index]) { toast('Предмет уже отсутствует в инвентаре'); return; }
   state.sourceIndexes = [index];
@@ -1065,7 +1095,7 @@ async function addCustomGift() {
   if (!Number.isSafeInteger(value) || value < 1) { toast('Введите корректную стоимость'); return; }
   try {
     const result = await api('/api/admin/gifts', {url,value});
-    if (result.gift) state.gifts.push(result.gift);
+    if (result.gift) state.gifts.push({...result.gift,n:withoutGiftSerial(result.gift.n)});
     persist(); toast('Кастомный подарок добавлен'); render();
   } catch (error) { toast(error.message); }
 }
@@ -1123,6 +1153,7 @@ window.filterModal = filterModal;
 window.selectFromModal = selectFromModal;
 window.closeModal = closeModal;
 window.filterFullInventory = filterFullInventory;
+window.openInventoryPreview = openInventoryPreview;
 window.upgradeInventoryItem = upgradeInventoryItem;
 window.sellInventoryItem = sellInventoryItem;
 window.openRealCase = openRealCase;
