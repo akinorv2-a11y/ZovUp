@@ -25,9 +25,10 @@ but there is no administrator. Do not send the bot token to anyone.
 Administrators can add Telegram collectible gifts by pasting a `t.me/nft/...`
 link and choosing its value in Stars. The gift's transparent TGS animation is
 saved with the shared case data and can then be added to any case for all users.
-Case reels show all eligible gifts in randomized, weight-based order without
-running their animations; the winning custom gift plays its animation in the
-reel and result dialog.
+Case reels show all eligible gifts in randomized, weight-based order. Gift icons
+animate while the reel spins, including custom gifts. Administrators can upload
+a PNG, JPG, or WebP case preview instead of the default box image. There is no
+default starter case.
 Custom gifts can also be toggled as upgrade targets. The profile's **Обновить**
 button fetches the latest shared cases and gifts. Admins can search for an
 account, choose Stars or a gift, set a quantity, and confirm the grant.

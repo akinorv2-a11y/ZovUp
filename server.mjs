@@ -10,6 +10,8 @@ const PORT = Number(process.env.PORT || 4174);
 const DB_PATH = resolve(process.env.ZOVUP_DB_PATH || 'data/zovup.sqlite');
 const SESSION_DAYS = 7;
 const MAX_STARS = 1_000_000_000;
+const MAX_CASE_PREVIEW_BYTES = 2 * 1024 * 1024;
+const MAX_JSON_BODY_BYTES = 3_000_000;
 const MAX_TELEGRAM_PAGE_BYTES = 1_000_000;
 const MAX_GIFT_ANIMATION_BYTES = 2_000_000;
 const AVATARS = ['🦊', '🐸', '🐼', '🦁', '👾', '🤖', '🐯', '🦄'];
@@ -21,16 +23,6 @@ const GIFTS = [
   { id: 'champ', n: 'Шампанское', v: 1000 },
   { id: 'pepe', n: 'Редкий Пепе', v: 5000000 },
 ];
-const DEFAULT_CASE = {
-  id: 'start',
-  name: 'Стартовый кейс',
-  em: '35',
-  price: 50,
-  items: [['teddy', 40], ['heart', 25], ['rose', 15], ['cake', 10],
-    ['diamond', 6], ['rocket', 3], ['trophy', 0.9], ['ring', 0.09],
-    ['champ', 0.02], ['pepe', 0.00002]],
-};
-
 mkdirSync(dirname(DB_PATH), { recursive: true });
 const db = new DatabaseSync(DB_PATH);
 const usersTable = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
@@ -65,7 +57,9 @@ db.exec(`
     name TEXT NOT NULL,
     em TEXT NOT NULL,
     price INTEGER NOT NULL CHECK (price > 0),
-    items TEXT NOT NULL
+    items TEXT NOT NULL,
+    preview BLOB,
+    preview_type TEXT
   );
   CREATE TABLE IF NOT EXISTS custom_gifts (
     id TEXT PRIMARY KEY,
@@ -93,12 +87,18 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS sessions_username_idx ON sessions(username);
 `);
+const caseColumns = db.prepare('PRAGMA table_info(cases)').all();
+if (!caseColumns.some(column => column.name === 'preview')) {
+  db.exec('ALTER TABLE cases ADD COLUMN preview BLOB');
+}
+if (!caseColumns.some(column => column.name === 'preview_type')) {
+  db.exec('ALTER TABLE cases ADD COLUMN preview_type TEXT');
+}
 if (!db.prepare('PRAGMA table_info(custom_gifts)').all()
   .some(column => column.name === 'upgrade_enabled')) {
   db.exec('ALTER TABLE custom_gifts ADD COLUMN upgrade_enabled INTEGER NOT NULL DEFAULT 1 CHECK (upgrade_enabled IN (0, 1))');
 }
-db.prepare('INSERT OR IGNORE INTO cases (id, name, em, price, items) VALUES (?, ?, ?, ?, ?)')
-  .run(DEFAULT_CASE.id, DEFAULT_CASE.name, DEFAULT_CASE.em, DEFAULT_CASE.price, JSON.stringify(DEFAULT_CASE.items));
+db.prepare("DELETE FROM cases WHERE id = 'start'").run();
 db.prepare(`
   INSERT OR IGNORE INTO promo_codes (code_hash, target_telegram_username)
   VALUES (?, 'pudw_pudw')
@@ -260,8 +260,12 @@ function stateFor(session) {
   return {
     user: userView(db.prepare('SELECT * FROM users WHERE username = ?').get(session.username)),
     gifts: [...GIFTS, ...customGifts()],
-    cases: db.prepare('SELECT * FROM cases ORDER BY rowid').all().map(row => ({
+    cases: db.prepare(`
+      SELECT id, name, em, price, items, preview IS NOT NULL AS has_preview
+      FROM cases ORDER BY rowid
+    `).all().map(({ has_preview: hasPreview, ...row }) => ({
       ...row,
+      hasPreview: Boolean(hasPreview),
       price: Number(row.price),
       items: JSON.parse(row.items),
     })),
@@ -286,11 +290,14 @@ function httpError(status, message) {
 }
 
 async function readBody(req) {
-  let text = '';
+  const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
-    text += chunk;
-    if (Buffer.byteLength(text) > 65536) throw httpError(413, 'Слишком большой запрос');
+    size += chunk.length;
+    if (size > MAX_JSON_BODY_BYTES) throw httpError(413, 'Слишком большой запрос');
+    chunks.push(chunk);
   }
+  const text = Buffer.concat(chunks).toString('utf8');
   if (!text) return {};
   try {
     const body = JSON.parse(text);
@@ -299,6 +306,28 @@ async function readBody(req) {
   } catch {
     throw httpError(400, 'Некорректный JSON');
   }
+}
+
+function parseCasePreview(dataUrl) {
+  if (dataUrl === undefined || dataUrl === null || dataUrl === '') {
+    return { data: null, type: null };
+  }
+  if (typeof dataUrl !== 'string') throw httpError(400, 'Некорректное изображение превью');
+  const match = dataUrl.match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/);
+  if (!match) throw httpError(400, 'Для превью подходят только PNG, JPG и WebP');
+  const encoded = match[2];
+  const data = Buffer.from(encoded, 'base64');
+  if (!data.length || data.length > MAX_CASE_PREVIEW_BYTES || data.toString('base64') !== encoded) {
+    throw httpError(400, 'Размер изображения превью не должен превышать 2 МБ');
+  }
+  const validSignature = match[1] === 'image/png'
+    ? data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+    : match[1] === 'image/jpeg'
+      ? data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff
+      : data.length >= 12 && data.toString('ascii', 0, 4) === 'RIFF'
+        && data.toString('ascii', 8, 12) === 'WEBP';
+  if (!validSignature) throw httpError(400, 'Формат файла не соответствует изображению');
+  return { data, type: match[1] };
 }
 
 function requireSameOrigin(req) {
@@ -476,6 +505,20 @@ async function handleApi(req, res, url) {
 
   if (method === 'GET' && path === '/api/state') {
     return json(res, 200, stateFor(requireUser(session)));
+  }
+
+  const casePreviewMatch = path.match(/^\/api\/cases\/([A-Za-z0-9_-]+)\/preview$/);
+  if (method === 'GET' && casePreviewMatch) {
+    requireUser(session);
+    const preview = db.prepare('SELECT preview, preview_type FROM cases WHERE id = ?')
+      .get(casePreviewMatch[1]);
+    if (!preview?.preview || !preview.preview_type) throw httpError(404, 'Превью кейса не найдено');
+    res.writeHead(200, {
+      'Content-Type': preview.preview_type,
+      'Cache-Control': 'private, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    return res.end(preview.preview);
   }
 
   if (method === 'POST' && path === '/api/telegram/auth') {
@@ -701,6 +744,7 @@ async function handleApi(req, res, url) {
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const price = body.price;
     const items = body.items;
+    const preview = parseCasePreview(body.preview);
     if (!name || name.length > 24) throw httpError(400, 'Название кейса: от 1 до 24 символов');
     if (!Number.isSafeInteger(price) || price < 1 || price > MAX_STARS) {
       throw httpError(400, 'Цена кейса должна быть целым числом больше нуля');
@@ -718,8 +762,11 @@ async function handleApi(req, res, url) {
       }
     }
     const id = `c${randomBytes(12).toString('hex')}`;
-    db.prepare('INSERT INTO cases (id, name, em, price, items) VALUES (?, ?, ?, ?, ?)')
-      .run(id, name, String(body.em || '35').slice(0, 8), price, JSON.stringify(items));
+    db.prepare(`
+      INSERT INTO cases (id, name, em, price, items, preview, preview_type)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(id, name, String(body.em || '35').slice(0, 8), price, JSON.stringify(items),
+      preview.data, preview.type);
     return json(res, 201, { ...stateFor(session), ok: true });
   }
 

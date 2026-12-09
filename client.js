@@ -2,6 +2,7 @@ let DB = { user: null, cases: [], accounts: [] };
 let view = 'cases', cid = null, busy = false;
 let upS = [], upB = 0, upT = null;
 let adminTargetUsername = null, adminGrantType = null, adminSearchQuery = '';
+let casePreviewData = null;
 let fx = 0, bv = 0;
 let soundEnabled = true, audioContext = null, soundWarningShown = false;
 const animationDataCache = new Map();
@@ -38,45 +39,72 @@ function applyState(data) {
   if (Array.isArray(data.gifts)) G = data.gifts;
 }
 
-function initCustomAnimations(root = document) {
-  for (const element of root.querySelectorAll('.tgsticker[data-tgs]')) {
-    if (element.dataset.loading) continue;
-    element.dataset.loading = 'true';
-    const url = element.dataset.tgs;
-    const staticFrame = element.dataset.static === 'true';
-    if (!animationDataCache.has(url)) {
-      animationDataCache.set(url, fetch(url, { credentials: 'same-origin' }).then(response => {
-        if (!response.ok) throw new Error(`Не удалось загрузить анимацию (${response.status})`);
-        if (!window.DecompressionStream) throw new Error('Браузер не поддерживает TGS-анимации');
-        return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json();
-      }));
-    }
-    animationDataCache.get(url).then(animationData => {
-      if (!element.isConnected) return;
-      if (!window.lottie) throw new Error('Не удалось загрузить проигрыватель анимаций');
-      element.textContent = '';
-      element.player = window.lottie.loadAnimation({
-        container: element,
-        renderer: 'svg',
-        loop: !staticFrame,
-        autoplay: !staticFrame,
-        animationData: JSON.parse(JSON.stringify(animationData)),
-      });
-      if (staticFrame) {
-        element.player.addEventListener('DOMLoaded', () => element.player?.goToAndStop(0, true), { once: true });
-      }
-    }).catch(error => {
-      console.error('Could not render Telegram gift animation:', error);
-      element.textContent = '🎁';
-      if (!element.dataset.errorShown) {
-        element.dataset.errorShown = 'true';
-        toast('Не удалось загрузить анимацию подарка');
-      }
-    });
+function loadCustomAnimation(element) {
+  if (element.dataset.loading) return;
+  element.dataset.loading = 'true';
+  const url = element.dataset.tgs;
+  const staticFrame = element.dataset.static === 'true';
+  const reel = element.closest('.tk');
+  if (!animationDataCache.has(url)) {
+    animationDataCache.set(url, fetch(url, { credentials: 'same-origin' }).then(response => {
+      if (!response.ok) throw new Error(`Не удалось загрузить анимацию (${response.status})`);
+      if (!window.DecompressionStream) throw new Error('Браузер не поддерживает TGS-анимации');
+      return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json();
+    }));
   }
+  animationDataCache.get(url).then(animationData => {
+    if (!element.isConnected) return;
+    if (!window.lottie) throw new Error('Не удалось загрузить проигрыватель анимаций');
+    element.textContent = '';
+    element.player = window.lottie.loadAnimation({
+      container: element,
+      renderer: 'svg',
+      loop: !staticFrame,
+      autoplay: !staticFrame && !reel,
+      animationData: JSON.parse(JSON.stringify(animationData)),
+    });
+    if (staticFrame) {
+      element.player.addEventListener('DOMLoaded', () => element.player?.goToAndStop(0, true), { once: true });
+    } else if (reel) {
+      element.player.addEventListener('DOMLoaded', () => {
+        const viewport = reel.parentElement.getBoundingClientRect();
+        const bounds = element.getBoundingClientRect();
+        if (bounds.right >= viewport.left - 120 && bounds.left <= viewport.right + 120) {
+          element.player?.play();
+        }
+      }, { once: true });
+    }
+  }).catch(error => {
+    console.error('Could not render Telegram gift animation:', error);
+    element.textContent = '🎁';
+    if (!element.dataset.errorShown) {
+      element.dataset.errorShown = 'true';
+      toast('Не удалось загрузить анимацию подарка');
+    }
+  });
+}
+
+function initCustomAnimations(root = document) {
+  const elements = root.querySelectorAll('.tgsticker[data-tgs]');
+  if (root.matches?.('.tk') && window.IntersectionObserver) {
+    root.animationObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          if (entry.target.player) entry.target.player.play();
+          else loadCustomAnimation(entry.target);
+        } else {
+          entry.target.player?.pause();
+        }
+      }
+    }, { root: root.parentElement, rootMargin: '0px 120px' });
+    elements.forEach(element => root.animationObserver.observe(element));
+    return;
+  }
+  elements.forEach(loadCustomAnimation);
 }
 
 function stopCustomAnimations(root) {
+  root.animationObserver?.disconnect();
   for (const element of root.querySelectorAll('.tgsticker')) {
     element.player?.destroy();
     delete element.player;
@@ -255,7 +283,7 @@ function telegramOnlyV(message = 'Откройте ZovUp через Telegram-б�
 function casesV() {
   return `<h2>Кейсы</h2><div class="grid cg">${allC().map(box => {
     const top = [...box.items].map(item => gm(item[0])).sort((a, b) => b.v - a.v).slice(0, 5);
-    return `<div class="pnl cc" onclick="go('case','${esc(box.id)}')"><div class="big">${cbox(box, 72)}</div><b>${esc(box.name)}</b><div class="prev">${top.map(gift => ic(gift.id, 26)).join('')}</div><div class="v" style="color:var(--gd)">★ ${fmt(box.price)}</div></div>`;
+    return `<div class="pnl cc" onclick="go('case','${esc(box.id)}')"><div class="big">${caseArtwork(box, 72)}</div><b>${esc(box.name)}</b><div class="prev">${top.map(gift => ic(gift.id, 26)).join('')}</div><div class="v" style="color:var(--gd)">★ ${fmt(box.price)}</div></div>`;
   }).join('')}</div>`;
 }
 
@@ -270,7 +298,7 @@ function caseV() {
     if (staticFrame) staticGiftIds.add(gift.id);
     return card(gift, '', '', false, staticFrame);
   }).join('');
-  return `<button onclick="go('cases')">← Назад</button><h2 style="margin-top:12px;display:flex;align-items:center;gap:10px">${cbox(box, 34)} ${esc(box.name)}</h2><div class="cbx" id="cbx">${cbox(box, 96)}</div>
+  return `<button onclick="go('cases')">← Назад</button><h2 style="margin-top:12px;display:flex;align-items:center;gap:10px">${caseArtwork(box, 34)} ${esc(box.name)}</h2><div class="cbx" id="cbx">${caseArtwork(box, 96)}</div>
 <div class="rl"><div class="tk" id="tk">${reelHtml}</div></div>
 <div class="row"><button class="pri" id="ob" onclick="openC('${esc(box.id)}')">Открыть за ★ ${fmt(box.price)}</button></div>
 <h3>Что может выпасть</h3><div class="grid">${[...box.items].sort((a, b) => b[1] - a[1]).map(item => card(gm(item[0]), `<small>${pc(item[1] / totalWeight)}</small>`, '', false, gm(item[0]).custom)).join('')}</div>`;
@@ -326,13 +354,7 @@ async function openC(id) {
   track.style.transform = 'translateX(0)';
   const reel = weightedVisualGifts(box.items, 46);
   reel[winnerIndex] = gift;
-  const staticGiftIds = new Set(gift.custom ? [gift.id] : []);
-  track.innerHTML = reel.map((item, index) => {
-    const animate = index === winnerIndex && Boolean(item.custom);
-    const staticFrame = item.custom && !animate && !staticGiftIds.has(item.id);
-    if (staticFrame) staticGiftIds.add(item.id);
-    return card(item, '', '', animate, staticFrame);
-  }).join('');
+  track.innerHTML = reel.map(item => card(item, '', '', Boolean(item.custom))).join('');
   initCustomAnimations(track);
   void track.offsetWidth;
   const trackWidth = track.parentElement.clientWidth;
@@ -560,12 +582,13 @@ ${adminGrantType === 'stars'
 ${grantPanel}
 <div class="pnl"><b>Аккаунты (${accounts.length})</b><label>Поиск по имени или Telegram username</label><input id="accountSearch" value="${esc(adminSearchQuery)}" placeholder="Например, username" oninput="adminSearchQuery=this.value;filterAccounts()"><div class="account-table-wrap"><table class="account-table" style="width:100%;border-collapse:collapse;min-width:760px;margin-top:8px"><thead><tr><th align="left">Аккаунт</th><th align="left">Баланс</th><th align="left">Предметы</th><th align="left">Кейсы</th><th align="left">Роль</th><th align="left">Операции</th></tr></thead><tbody id="accountRows">${accountRows(accounts)}</tbody></table></div></div>
 <div class="pnl"><b>Создать свой кейс</b><div class="two"><div><label>Название</label><input id="cn" maxlength="24" placeholder="Мой кейс"></div><div><label>Цена в ★</label><input id="cp" type="number" min="1" value="100"></div></div>
+<label for="casePreviewFile">Изображение превью кейса (PNG, JPG или WebP, до 2 МБ)</label><input id="casePreviewFile" type="file" accept="image/png,image/jpeg,image/webp" onchange="previewCaseImage(this)"><div id="casePreviewSample" class="case-upload-preview"></div>
 <label>Цвет коробки</label><select id="ce">${[['Оранжевый', 35], ['Красный', 350], ['Синий', 215], ['Фиолетовый', 275], ['Зелёный', 140], ['Бирюзовый', 175]].map(([name, color]) => `<option value="${color}">${name}</option>`).join('')}</select>
 <label>Подарки и вес шанса (чем больше число, тем чаще выпадает)</label>${G.map(gift => `<div class="gr"><input type="checkbox" id="k_${gift.id}"><span style="flex:1;display:flex;align-items:center;gap:8px">${ic(gift.id, 26)} ${esc(gift.n)} <span class="mu">★ ${fmt(gift.v)}</span></span><input type="number" min="0.00001" step="any" id="w_${gift.id}" value="10"></div>`).join('')}
 <button class="pri" style="margin-top:10px" onclick="mkCase()">Создать кейс</button></div>
 <div class="pnl"><b>Добавить Telegram-подарок</b><label>Ссылка на коллекционный подарок</label><input id="customGiftUrl" type="url" placeholder="https://t.me/nft/PlushPepe-1"><div class="two"><div><label>Стоимость в ★</label><input id="customGiftValue" type="number" min="1" max="1000000000" value="100"></div><div style="display:flex;align-items:end"><button class="pri" style="width:100%;margin-bottom:0" onclick="addCustomGift()">Добавить подарок</button></div></div><p class="mu">Добавленный подарок и его анимация станут доступны всем игрокам и появятся в списке выше.</p></div>
 ${G.some(gift => gift.custom) ? `<div class="pnl"><b>Подарки в апгрейдере</b><p class="mu">Включайте или выключайте пользовательские подарки как цель для апгрейда.</p>${G.filter(gift => gift.custom).map(gift => `<label class="gr"><input type="checkbox" ${gift.upgradeEnabled !== false ? 'checked' : ''} onchange="setGiftUpgrade('${gift.id}',this.checked,this)"><span style="display:flex;align-items:center;gap:8px">${ic(gift.id, 32)} ${esc(gift.n)} — ★ ${fmt(gift.v)}</span></label>`).join('')}</div>` : ''}
-<div class="pnl"><b>Свои кейсы</b>${DB.cases.filter(box => box.id !== 'start').length ? DB.cases.filter(box => box.id !== 'start').map(box => `<div class="gr"><span style="flex:1">${cbox(box, 24)} ${esc(box.name)} — ★ ${fmt(box.price)}</span><button class="dng" style="padding:6px 10px" onclick="delC('${esc(box.id)}')">Удалить</button></div>`).join('') : '<p class="mu">Пока нет своих кейсов.</p>'}</div>`;
+<div class="pnl"><b>Свои кейсы</b>${DB.cases.length ? DB.cases.map(box => `<div class="gr"><span style="flex:1">${caseArtwork(box, 24)} ${esc(box.name)} — ★ ${fmt(box.price)}</span><button class="dng" style="padding:6px 10px" onclick="delC('${esc(box.id)}')">Удалить</button></div>`).join('') : '<p class="mu">Пока нет своих кейсов.</p>'}</div>`;
 }
 
 function accountRows(accounts) {
@@ -703,14 +726,21 @@ async function redeemPromo() {
 async function mkCase() {
   const name = $('#cn').value.trim();
   const price = Math.floor(Number($('#cp').value));
+  if ($('#casePreviewFile').files?.length && !casePreviewData) {
+    toast('Дождитесь загрузки изображения превью');
+    return;
+  }
   const items = G.filter(gift => $(`#k_${gift.id}`).checked)
     .map(gift => [gift.id, Number($(`#w_${gift.id}`).value)]);
   if (!name) { toast('Введите название'); return; }
   if (!(price > 0)) { toast('Цена должна быть больше нуля'); return; }
   if (!items.length) { toast('Выберите хотя бы один подарок'); return; }
   try {
-    applyState(await api('/api/admin/cases', { name, price, em: $('#ce').value, items }));
+    applyState(await api('/api/admin/cases', {
+      name, price, em: $('#ce').value, items, preview: casePreviewData,
+    }));
     DB.accounts = (await api('/api/admin/accounts')).accounts;
+    casePreviewData = null;
     playSound('win');
     toast('Кейс создан — он на вкладке «Кейсы»');
     render();
@@ -718,6 +748,38 @@ async function mkCase() {
     playSound('error');
     toast(error.message);
   }
+}
+
+function previewCaseImage(input) {
+  const file = input.files?.[0];
+  const sample = $('#casePreviewSample');
+  casePreviewData = null;
+  sample.replaceChildren();
+  if (!file) return;
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    input.value = '';
+    toast('Выберите PNG, JPG или WebP');
+    return;
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    input.value = '';
+    toast('Изображение должно быть не больше 2 МБ');
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result !== 'string') {
+      toast('Не удалось прочитать изображение');
+      return;
+    }
+    casePreviewData = reader.result;
+    const image = document.createElement('img');
+    image.src = reader.result;
+    image.alt = 'Превью кейса';
+    sample.replaceChildren(image);
+  };
+  reader.onerror = () => toast('Не удалось прочитать изображение');
+  reader.readAsDataURL(file);
 }
 
 async function addCustomGift() {
