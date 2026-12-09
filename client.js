@@ -74,14 +74,52 @@ const state = {
   language: saved.language ?? 'ru',
   currency: saved.currency ?? 'stars',
   realCases: [], gifts: [], operations: [], apiReady:false, authResolved:false, authError:'',
-  opening:false, casePreviewData:null, selectedCaseId:null, caseQuantity:1, quickSpin:false
+  opening:false, casePreviewData:null, selectedCaseId:null, caseQuantity:1, quickSpin:false,
+  soundEnabled:saved.soundEnabled !== false
 };
 
 function persist() {
   localStorage.setItem('zovup-settings', JSON.stringify({
     targetId:state.targetId,
-    language:state.language, currency:state.currency
+    language:state.language, currency:state.currency, soundEnabled:state.soundEnabled
   }));
+}
+
+let soundContext;
+const SOUND_SEQUENCES = {
+  tap:[[660,0,.07,'sine']],
+  select:[[520,0,.08,'triangle'],[780,.055,.09,'sine']],
+  nav:[[440,0,.08,'sine'],[660,.06,.1,'sine']],
+  sell:[[620,0,.1,'triangle'],[830,.075,.1,'triangle'],[1100,.15,.16,'sine']],
+  upgrade:[[392,0,.12,'triangle'],[523,.1,.12,'triangle'],[784,.2,.2,'sine']],
+  caseOpen:[[330,0,.08,'triangle'],[440,.07,.08,'triangle'],[587,.14,.08,'triangle'],[784,.21,.16,'sine']],
+  win:[[523,0,.16,'triangle'],[659,.12,.16,'triangle'],[784,.24,.16,'triangle'],[1047,.36,.32,'sine']],
+  lose:[[392,0,.14,'triangle'],[330,.12,.16,'triangle'],[262,.27,.25,'sine']]
+};
+
+function playSound(name) {
+  if (!state.soundEnabled) return;
+  const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContextClass) return;
+  soundContext ||= new AudioContextClass();
+  if (soundContext.state === 'suspended') {
+    soundContext.resume().catch(error => console.warn('ZovUp: audio playback unavailable', error));
+  }
+  const now = soundContext.currentTime;
+  for (const [frequency, delay, duration, type] of SOUND_SEQUENCES[name] || SOUND_SEQUENCES.tap) {
+    const oscillator = soundContext.createOscillator();
+    const volume = soundContext.createGain();
+    const start = now + delay;
+    oscillator.type = type;
+    oscillator.frequency.setValueAtTime(frequency, start);
+    volume.gain.setValueAtTime(.0001, start);
+    volume.gain.exponentialRampToValueAtTime(.035, start + .012);
+    volume.gain.exponentialRampToValueAtTime(.0001, start + duration);
+    oscillator.connect(volume);
+    volume.connect(soundContext.destination);
+    oscillator.start(start);
+    oscillator.stop(start + duration);
+  }
 }
 
 async function api(path, body) {
@@ -491,6 +529,7 @@ async function previewUpgrade() {
     state.pointerRotation = await animateUpgradePointer(result.stopAngle);
     state.upgradeOutcome = won ? 'success' : 'failure';
     state.upgradeRolling = false;
+    playSound(won ? 'win' : 'lose');
     persist();
     render();
     showResultModal(won,won ? prize : target,result);
@@ -845,6 +884,7 @@ async function openRealCase(id, count = state.caseQuantity) {
     await new Promise(resolve => setTimeout(resolve, state.quickSpin ? 1050 : 5000));
     state.opening = false;
     render();
+    playSound('win');
     showCaseResultsModal(prizes);
   } catch (error) {
     state.opening = false;
@@ -886,9 +926,16 @@ function showCaseResultsModal(prizes) {
 }
 
 function settingsPage() {
-  return `<main class="main page-enter"><div class="page-title"><div><h1>Настройки</h1><p>Язык и отображение баланса</p></div></div><section class="profile-grid" style="grid-template-columns:1fr">
-    <article class="profile-card"><div class="tools two"><div><label>Язык</label><select class="filter" id="languageSetting" disabled><option value="ru">Русский</option></select></div><div><label>Валюта баланса</label><select class="filter" id="currencySetting" onchange="saveSettings()"><option value="stars" ${state.currency==='stars'?'selected':''}>Telegram Stars</option><option value="usd" ${state.currency==='usd'?'selected':''}>Доллары США</option></select></div></div><p class="mu" style="margin-top:14px">Курс: 10 ★ = 0.13 $</p></article>
+  return `<main class="main page-enter"><div class="page-title"><div><h1>Настройки</h1><p>Звук, язык и отображение баланса</p></div></div><section class="profile-grid" style="grid-template-columns:1fr">
+    <article class="profile-card"><button class="lightning-toggle sound-toggle ${state.soundEnabled?'active':''}" aria-pressed="${state.soundEnabled}" onclick="toggleSounds()"><span>${state.soundEnabled?'🔊':'🔇'}</span> Звуки ${state.soundEnabled?'включены':'выключены'}</button><div class="tools two" style="margin-top:14px"><div><label>Язык</label><select class="filter" id="languageSetting" disabled><option value="ru">Русский</option></select></div><div><label>Валюта баланса</label><select class="filter" id="currencySetting" onchange="saveSettings()"><option value="stars" ${state.currency==='stars'?'selected':''}>Telegram Stars</option><option value="usd" ${state.currency==='usd'?'selected':''}>Доллары США</option></select></div></div><p class="mu" style="margin-top:14px">Курс: 10 ★ = 0.13 $</p></article>
   </section></main>`;
+}
+
+function toggleSounds() {
+  state.soundEnabled = !state.soundEnabled;
+  persist();
+  render();
+  if (state.soundEnabled) playSound('nav');
 }
 
 function saveSettings() {
@@ -1080,6 +1127,7 @@ window.createAdminCase = createAdminCase;
 window.addCustomGift = addCustomGift;
 window.deleteAdminCase = deleteAdminCase;
 window.saveSettings = saveSettings;
+window.toggleSounds = toggleSounds;
 window.saveAdminSettings = saveAdminSettings;
 window.filterAdminAccounts = filterAdminAccounts;
 window.selectGrantAccount = selectGrantAccount;
@@ -1087,6 +1135,17 @@ window.toggleGrantFields = toggleGrantFields;
 window.issueToAccount = issueToAccount;
 
 document.addEventListener('click', event => {
+  const clicked = event.target.closest('button, .item-card');
+  if (clicked && !clicked.disabled && !clicked.classList.contains('sound-toggle')) {
+    const sound = clicked.matches('.nav button') ? 'nav'
+      : clicked.matches('.inventory-item-actions .sell-action') ? 'sell'
+      : clicked.matches('.inventory-item-actions button') ? 'select'
+      : clicked.matches('.case-open-button') ? 'caseOpen'
+      : clicked.matches('.preview-btn') ? 'upgrade'
+      : clicked.matches('.item-card') ? 'select'
+      : 'tap';
+    playSound(sound);
+  }
   if(state.profileMenu && !event.target.closest('.header-actions,.profile-menu')) {
     state.profileMenu=false;
     render();
