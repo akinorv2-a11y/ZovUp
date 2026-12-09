@@ -50,6 +50,8 @@ const currencyInputToStars = amount => state.currency === 'usd'
   ? Math.round(Number(amount) / 0.013)
   : Number(amount);
 const targetIsEnabled = item => item && state.gifts.find(gift => gift.id === item.id)?.upgradeEnabled !== false;
+const selectedSourceItems = () => state.sourceIndexes.map(index => itemById(state.sourceInventory[index])).filter(Boolean);
+const sourceValue = () => selectedSourceItems().reduce((sum,item) => sum + item.value, 0);
 
 const saved = (() => {
   try {
@@ -62,11 +64,12 @@ const saved = (() => {
 
 const state = {
   view:'home', balance:0,
-  sourceId: saved.sourceId ?? null,
+  sourceIndexes:[],
   targetId: saved.targetId ?? null,
   sourceInventory:[],
   upgradeBalance:0,
-  chance:0, category:'Предметы', profileMenu:false, previewing:false,
+  chance:0, category:'Предметы', profileMenu:false, previewing:false, upgradeRolling:false,
+  lastUpgradeResult:null, sellingIndex:null,
   online:0,
   bonuses:{dailyAmount:10,dailyCooldownHours:24,activityAmount:25,inviteAmount:50},
   isAdmin:false, adminAccounts:[], grantAccount:'',
@@ -78,7 +81,7 @@ const state = {
 
 function persist() {
   localStorage.setItem('zovup-settings', JSON.stringify({
-    sourceId:state.sourceId, targetId:state.targetId,
+    targetId:state.targetId,
     language:state.language, currency:state.currency
   }));
 }
@@ -102,7 +105,7 @@ function applyServerState(data) {
     state.isAdmin = Boolean(data.user.a);
     state.sourceInventory = data.user.inv;
     state.account = data.user;
-    if (!state.sourceInventory.includes(state.sourceId)) state.sourceId = null;
+    state.sourceIndexes = state.sourceIndexes.filter(index => Number.isInteger(index) && index >= 0 && index < state.sourceInventory.length).slice(0,3);
   }
   if (Array.isArray(data.cases)) state.realCases = data.cases;
   if (Array.isArray(data.gifts)) state.gifts = data.gifts;
@@ -186,6 +189,20 @@ function itemCard(item, options = {}) {
   </article>`;
 }
 
+function inventoryInstanceCard(item,index,{selected=false,actions=false}={}) {
+  const gift = state.gifts.find(candidate=>candidate.id===item.id);
+  return `<article class="item-card inventory-instance${selected?' selected':''}" style="--rarity:${RARITY_COLORS[item.rarity]}" ${actions?'':`onclick="toggleSourceIndex(${index})"`}>
+    <div class="item-visual">${giftVisual(gift,72)}</div>
+    <b class="item-name">${escapeHtml(item.name)}</b>
+    <div class="item-meta">${rarityChip(item)}<span class="item-price">${formatPrice(item.value)}</span></div>
+    <div class="inventory-item-actions">
+      ${actions
+        ? `<button onclick="event.stopPropagation();upgradeInventoryItem(${index})">Улучшить</button><button class="sell-action" onclick="event.stopPropagation();sellInventoryItem(${index})" ${state.sellingIndex===index?'disabled':''}>${state.sellingIndex===index?'Продаём…':`Продать · ${formatPrice(item.value)}`}</button>`
+        : `<button onclick="event.stopPropagation();toggleSourceIndex(${index})">${selected?'Убрать из ставки':'Добавить в ставку'}</button>`}
+    </div>
+  </article>`;
+}
+
 function header() {
   const tabs = [
     ['home','Главная'],['upgrader','Апгрейдер'],['inventory','Инвентарь'],['cases','Кейсы'],['settings','Настройки'],
@@ -263,10 +280,9 @@ function toggleProfileMenu() {
 }
 
 function updateChance() {
-  const source = itemById(state.sourceId);
   const target = itemById(state.targetId);
-  const stake = (source?.value || 0) + state.upgradeBalance;
-  state.chance = !source || !target || target.value <= stake ? 0 : stake / target.value * 100;
+  const stake = sourceValue() + state.upgradeBalance;
+  state.chance = !state.sourceIndexes.length || !target || target.value <= stake ? 0 : stake / target.value * 100;
 }
 
 function chanceWheel() {
@@ -291,29 +307,43 @@ function chanceWheel() {
 
 function panelItem(kind) {
   const isSource = kind === 'source';
-  const item = itemById(isSource ? state.sourceId : state.targetId);
+  const selectedItems = isSource ? selectedSourceItems() : [];
+  const item = isSource ? selectedItems[0] : itemById(state.targetId);
   const title = isSource ? 'Исходный предмет' : 'Целевой предмет';
   if (!item) {
     return `<section class="upgrade-panel ${isSource?'':'target'}">
-      <div class="panel-head"><h3>${isSource?'Выберите предмет':'Выберите цель'}</h3><button onclick="openSelector('${kind}')">＋</button></div>
+      <div class="panel-head"><h3>${isSource?'Выберите до 3 предметов':'Выберите цель'}</h3><button onclick="openSelector('${kind}')">＋</button></div>
       <div class="item-slot"><div class="empty-slot"><span>◈</span></div><div class="empty-text">${isSource?'Выберите предмет из инвентаря':'Выберите предмет из каталога'}</div><button class="select-btn" onclick="openSelector('${kind}')">Выбрать</button></div>
     </section>`;
   }
+  if (isSource && selectedItems.length > 1) {
+    return `<section class="upgrade-panel">
+      <div class="panel-head"><h3>Исходные предметы <small>${selectedItems.length}/3</small></h3><button onclick="openSelector('source')">＋</button></div>
+      <div class="item-slot source-stack">
+        <div class="source-stack-grid">${selectedItems.map((selected,index)=>`<div class="source-stack-item"><span>${giftVisual(state.gifts.find(gift=>gift.id===selected.id),56)}</span><b>${escapeHtml(selected.name)}</b><small>${formatPrice(selected.value)}</small><button aria-label="Убрать ${escapeHtml(selected.name)}" onclick="removeSourceIndex(${state.sourceIndexes[index]})">×</button></div>`).join('')}</div>
+        <div class="slot-details">Всего: ${formatPrice(sourceValue())}</div><button class="select-btn" onclick="openSelector('source')">Изменить выбор</button>
+      </div>
+    </section>`;
+  }
   return `<section class="upgrade-panel ${isSource?'':'target'}">
-    <div class="panel-head"><h3>${title}</h3><button onclick="openSelector('${kind}')">＋</button></div>
+    <div class="panel-head"><h3>${isSource ? `${title} · ${selectedItems.length}/3` : title}</h3><button onclick="openSelector('${kind}')">＋</button></div>
     <div class="item-slot">
       <div class="slot-item"><div class="slot-emoji">${giftVisual(state.gifts.find(gift=>gift.id===item.id),100)}</div><h4>${escapeHtml(item.name)}</h4><div class="slot-details">${formatPrice(item.value)} <span>· ${item.rarity}</span></div></div>
-      <button class="select-btn" onclick="openSelector('${kind}')">Сменить предмет</button>
+      <button class="select-btn" onclick="openSelector('${kind}')">${isSource ? 'Добавить / изменить' : 'Сменить предмет'}</button>
     </div>
   </section>`;
 }
 
 function upgraderPage() {
-  const source = itemById(state.sourceId), target = itemById(state.targetId);
-  const sourceValue = source ? source.value : 0;
+  updateChance();
+  const target = itemById(state.targetId);
+  const selectedValue = sourceValue();
+  const itemCount = state.sourceIndexes.length;
   const targetValue = target ? target.value : 0;
-  const stake = sourceValue + state.upgradeBalance;
-  const eligible = source && target && targetValue > stake;
+  const stake = selectedValue + state.upgradeBalance;
+  const eligible = itemCount > 0 && target && targetValue > stake && state.upgradeBalance <= state.balance;
+  const maxSlider = state.currency === 'usd' ? state.balance * 0.013 : state.balance;
+  const sliderValue = state.currency === 'usd' ? state.upgradeBalance * 0.013 : state.upgradeBalance;
   return `<main class="main page-enter">
     <div class="page-title"><div><h1>UPGRADER</h1><p>Улучшай свои предметы</p></div><div class="balance-chip"><b>${formatBalance(state.balance)}</b></div></div>
     <div class="categories">${['Предметы','Скины','Коллекции'].map(category => `<button class="${state.category===category?'active':''}" onclick="setCategory('${category}')">${category}</button>`).join('')}</div>
@@ -324,15 +354,16 @@ function upgraderPage() {
     </section>
     <section class="control-bar">
       <div class="control-block">
-        <div class="control-label">Предмет + вклад звёздами</div>
-        <div class="control-value">${formatPrice(sourceValue)}</div>
-        <label class="control-label" for="upgradeBalance">Добавить к ставке (${state.currency === 'usd' ? '$' : '★'})</label>
-        <input class="search" id="upgradeBalance" type="number" min="0" max="${state.currency === 'usd' ? (state.balance * 0.013).toFixed(2) : state.balance}" step="${state.currency === 'usd' ? '0.01' : '1'}" value="${state.currency === 'usd' ? (state.upgradeBalance * 0.013).toFixed(2) : state.upgradeBalance}" onchange="setUpgradeBalance(this.value)">
-        <div class="control-label">Итого ставка: ${formatPrice(stake)} · баланс: ${formatBalance(state.balance)}</div>
+        <div class="control-label">Стоимость ${itemCount || ''} предметов: ${formatPrice(selectedValue)}</div>
+        <label class="balance-slider-label" for="upgradeBalanceSlider">Добавить с баланса <b data-balance-contribution>${formatPrice(state.upgradeBalance)}</b></label>
+        <input class="balance-slider" id="upgradeBalanceSlider" type="range" min="0" max="${Math.max(maxSlider,0)}" step="${state.currency==='usd'?'0.01':'1'}" value="${sliderValue}" oninput="updateUpgradeSlider(this.value)" style="--slider-progress:${maxSlider ? Math.min(100,sliderValue/maxSlider*100) : 0}%">
+        <div class="slider-ends"><span>0</span><span>${formatBalance(state.balance)}</span></div>
+        <div class="control-label">Общая ставка: <b data-total-stake>${formatPrice(stake)}</b> · шанс <b data-live-chance>${state.chance.toFixed(2)}%</b></div>
       </div>
-      <div><button class="primary preview-btn" onclick="previewUpgrade()" ${state.previewing || !eligible?'disabled':''}>${state.previewing?'АПГРЕЙД…':'УЛУЧШИТЬ'}</button><div class="preview-caption">${eligible ? 'Результат и списание определяет сервер' : 'Выберите цель дороже общей ставки'}</div></div>
+      <div><button class="primary preview-btn" onclick="previewUpgrade()" ${state.previewing || state.upgradeRolling || !eligible?'disabled':''}>${state.previewing?'АПГРЕЙД…':state.upgradeRolling?'ПРОКРУТКА…':'УЛУЧШИТЬ'}</button><div class="preview-caption">${eligible ? 'Результат определяется сервером' : 'Выберите до 3 предметов и цель дороже ставки'}</div></div>
       <div class="control-block"><div class="control-label" style="text-align:right">Быстрый выбор</div><div class="quick-row"><button onclick="setMultiplier(2)">x2</button><button onclick="setMultiplier(4)">x4</button><button onclick="setMultiplier(8)">x8</button><button onclick="setChance(35)">35%</button><button onclick="setChance(55)">55%</button><button onclick="setChance(75)">75%</button><button onclick="resetUpgrade()">Сброс</button></div></div>
     </section>
+    ${state.upgradeRolling ? `<section class="upgrade-reel" id="upgradeReel"><div class="upgrade-reel-caption">РЕЗУЛЬТАТ УЛУЧШЕНИЯ</div><div class="upgrade-reel-window"><div class="upgrade-reel-marker"></div><div class="upgrade-reel-track" id="upgradeReelTrack"></div></div></section>` : ''}
     ${inventoryPanels()}
   </main>`;
 }
@@ -345,19 +376,44 @@ function setCategory(category) {
 }
 
 function setChance(chance) {
-  const source = itemById(state.sourceId), target = itemById(state.targetId);
-  if (!source || !target) { toast('Сначала выберите предмет и цель'); return; }
-  const amount = Math.max(0, Math.ceil(target.value * chance / 100) - source.value);
+  const target = itemById(state.targetId);
+  if (!state.sourceIndexes.length || !target) { toast('Сначала выберите предмет и цель'); return; }
+  const amount = Math.max(0, Math.ceil(target.value * chance / 100) - sourceValue());
   if (amount > state.balance) { toast('Для этого шанса недостаточно звёзд на балансе'); return; }
   state.upgradeBalance = amount;
+  if (target.value <= sourceValue() + amount) state.targetId = null;
+  persist();
   render();
   toast(`Для шанса около ${chance}% добавлено ${formatPrice(amount)}`);
 }
 
+function updateUpgradeSlider(value) {
+  const amount = currencyInputToStars(value);
+  if (!Number.isSafeInteger(amount) || amount < 0 || amount > state.balance) return;
+  state.upgradeBalance = amount;
+  const target = itemById(state.targetId);
+  updateChance();
+  const slider = $('#upgradeBalanceSlider');
+  if (slider) slider.style.setProperty('--slider-progress', `${Number(value) && Number(slider.max) ? Number(value) / Number(slider.max) * 100 : 0}%`);
+  $('[data-balance-contribution]')?.replaceChildren(document.createTextNode(formatPrice(amount)));
+  $('[data-total-stake]')?.replaceChildren(document.createTextNode(formatPrice(sourceValue() + amount)));
+  $('[data-live-chance]')?.replaceChildren(document.createTextNode(`${state.chance.toFixed(2)}%`));
+  const wheel = $('.chance-wheel svg');
+  if (wheel) wheel.setAttribute('aria-label',`Шанс улучшения ${state.chance.toFixed(2)}%`);
+  const progress = $('.wheel-progress');
+  if (progress) progress.setAttribute('stroke-dasharray',`${state.chance} ${100-state.chance}`);
+  const percentage = $('.wheel-core strong');
+  if (percentage) percentage.textContent = `${state.chance.toFixed(1)}%`;
+  const button = $('.preview-btn');
+  const eligible = state.sourceIndexes.length > 0 && targetIsEnabled(target) && target.value > sourceValue() + amount;
+  if (button) button.disabled = !eligible || state.previewing || state.upgradeRolling;
+  const caption = $('.preview-caption');
+  if (caption) caption.textContent = eligible ? 'Результат определяется сервером' : target ? 'Цель должна быть дороже общей ставки' : 'Выберите до 3 предметов и цель';
+}
+
 function setMultiplier(multiplier) {
-  const source = itemById(state.sourceId);
-  if (!source) { toast('Сначала выберите исходный предмет'); return; }
-  const stake = source.value + state.upgradeBalance;
+  if (!state.sourceIndexes.length) { toast('Сначала выберите исходные предметы'); return; }
+  const stake = sourceValue() + state.upgradeBalance;
   const target = allItems().filter(item => targetIsEnabled(item) && item.category===state.category && item.value > stake && item.value >= stake * multiplier).sort((a,b)=>a.value-b.value)[0];
   if (!target) { toast('Для этого множителя нет подходящей цели'); return; }
   state.targetId = target.id;
@@ -367,7 +423,7 @@ function setMultiplier(multiplier) {
 }
 
 function resetUpgrade() {
-  state.sourceId = null;
+  state.sourceIndexes = [];
   state.targetId = null;
   state.upgradeBalance = 0;
   state.chance = 0;
@@ -377,36 +433,85 @@ function resetUpgrade() {
 }
 
 async function previewUpgrade() {
-  if (!state.sourceId) { toast('Выберите исходный предмет'); return; }
+  if (!state.sourceIndexes.length) { toast('Выберите хотя бы один исходный предмет'); return; }
   if (!state.targetId) { toast('Выберите целевой предмет'); return; }
   if (!state.apiReady) { toast('Откройте приложение через Telegram'); return; }
-  const source = itemById(state.sourceId), target = itemById(state.targetId);
-  const index = state.sourceInventory.indexOf(state.sourceId);
-  if (index < 0 || !source || !target) { toast('Исходный предмет больше не находится в инвентаре'); return; }
+  const target = itemById(state.targetId);
+  if (!target || state.sourceIndexes.some(index=>!itemById(state.sourceInventory[index]))) { toast('Исходный предмет больше не находится в инвентаре'); return; }
   if (!targetIsEnabled(target)) { toast('Этот подарок сейчас выключен в апгрейдере'); return; }
-  if (target.value <= source.value + state.upgradeBalance) { toast('Цель должна быть дороже общей ставки'); return; }
+  if (target.value <= sourceValue() + state.upgradeBalance) { toast('Цель должна быть дороже общей ставки'); return; }
   if (state.upgradeBalance > state.balance) { toast('На балансе недостаточно звёзд'); return; }
   state.previewing = true;
   render();
   try {
     const result = await api('/api/upgrades', {
-      itemIndexes:[index],
+      itemIndexes:[...state.sourceIndexes],
       targetId:target.id,
       balanceAmount:state.upgradeBalance,
     });
-    await new Promise(resolve => setTimeout(resolve, 1800));
     applyServerState(result);
     const won = result.won;
     state.previewing = false;
+    state.upgradeRolling = true;
     state.upgradeBalance = 0;
+    state.sourceIndexes = [];
+    render();
+    const prize = won ? itemById(result.prizeId) : null;
+    await animateUpgradeReel(prize, target);
+    state.upgradeRolling = false;
     persist();
     render();
-    showResultModal(won,won ? itemById(result.prizeId) : target);
+    showResultModal(won,won ? prize : target);
   } catch (error) {
     state.previewing = false;
+    state.upgradeRolling = false;
     render();
     toast(error.message);
   }
+}
+
+async function animateUpgradeReel(prize,target) {
+  const track = $('#upgradeReelTrack');
+  if (!track) return;
+  const candidates = allItems().filter(item=>item.value>0);
+  const landingIndex = 42;
+  const cards = Array.from({length:72},(_,index) => {
+    if (index === landingIndex) {
+      return prize
+        ? `<article class="upgrade-reel-card winning" data-landing>${giftVisual(state.gifts.find(gift=>gift.id===prize.id),70)}<b>${escapeHtml(prize.name)}</b><small>${formatPrice(prize.value)}</small></article>`
+        : `<article class="upgrade-reel-card losing" data-landing><span class="reel-miss">×</span><b>Неудача</b><small>${formatPrice(target.value)}</small></article>`;
+    }
+    const item = candidates[Math.floor(Math.random()*candidates.length)];
+    const gift = state.gifts.find(candidate=>candidate.id===item.id);
+    return `<article class="upgrade-reel-card">${giftVisual(gift,70)}<b>${escapeHtml(item.name)}</b><small>${formatPrice(item.value)}</small></article>`;
+  });
+  track.innerHTML = cards.join('');
+  initCustomGifts(track);
+  const landing = $('[data-landing]',track);
+  const windowElement = track.parentElement;
+  await new Promise(resolve => requestAnimationFrame(() => {
+    track.style.transition='none';
+    track.style.transform='translateX(0)';
+    void track.offsetWidth;
+    requestAnimationFrame(() => {
+      const offset = landing.offsetLeft + landing.offsetWidth / 2 - windowElement.clientWidth / 2;
+      track.style.transition='transform 4.8s cubic-bezier(.08,.72,.12,1)';
+      track.style.transform=`translateX(${-offset}px)`;
+      resolve();
+    });
+  }));
+  await new Promise(resolve => {
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      track.removeEventListener('transitionend',onEnd);
+      resolve();
+    };
+    const onEnd = event => { if (event.target===track && event.propertyName==='transform') finish(); };
+    track.addEventListener('transitionend',onEnd);
+    window.setTimeout(finish,5500);
+  });
 }
 
 function showResultModal(won,item) {
@@ -428,35 +533,45 @@ function showResultModal(won,item) {
 }
 
 function inventoryPanels() {
-  const inventoryItems = state.sourceInventory.map(itemById).filter(Boolean);
+  const inventoryItems = state.sourceInventory.map((id,index)=>({item:itemById(id),index})).filter(entry=>entry.item);
   return `<section class="inventory-layout">
     <article class="inventory-panel">
       <div class="inventory-head"><h2>Мои предметы</h2><span>${inventoryItems.length} доступно</span></div>
       <div class="tools"><input class="search" id="sourceSearch" placeholder="Поиск предмета" oninput="filterInventory()"><select class="filter" id="sourceSort" onchange="filterInventory()"><option value="default">Сортировка</option><option value="priceAsc">Сначала дешёвые</option><option value="priceDesc">Сначала дорогие</option></select></div>
-      <div class="inventory-grid" id="sourceGrid">${inventoryItems.length ? inventoryItems.map(item => itemCard(item,{selected:item.id===state.sourceId,click:`selectSource('${item.id}')`})).join('') : `<div class="empty-state">Инвентарь пока пуст</div>`}</div>
+      <div class="inventory-grid" id="sourceGrid">${inventoryItems.length ? inventoryItems.map(({item,index}) => inventoryInstanceCard(item,index,{selected:state.sourceIndexes.includes(index)})).join('') : `<div class="empty-state">Инвентарь пока пуст</div>`}</div>
     </article>
     <article class="inventory-panel">
       <div class="inventory-head"><h2>Выберите цель</h2><span>${allItems().length} предметов</span></div>
       <div class="tools three"><input class="search" id="targetSearch" placeholder="Поиск цели" oninput="filterTargets()"><select class="filter" id="targetRarity" onchange="filterTargets()"><option value="">Редкость</option>${Object.keys(RARITY_COLORS).map(rarity=>`<option>${rarity}</option>`).join('')}</select><select class="filter" id="targetSort" onchange="filterTargets()"><option value="default">По стоимости</option><option value="asc">По возрастанию</option><option value="desc">По убыванию</option></select></div>
-      <div class="inventory-grid" id="targetGrid">${allItems().filter(item => targetIsEnabled(item) && item.category===state.category && item.value > ((itemById(state.sourceId)?.value || 0) + state.upgradeBalance)).slice(0,16).map(item => itemCard(item,{selected:item.id===state.targetId,click:`selectTarget('${item.id}')`})).join('') || `<div class="empty-state">Нет целей в этой категории дороже ставки</div>`}</div>
+      <div class="inventory-grid" id="targetGrid">${allItems().filter(item => targetIsEnabled(item) && item.category===state.category && item.value > (sourceValue() + state.upgradeBalance)).slice(0,16).map(item => itemCard(item,{selected:item.id===state.targetId,click:`selectTarget('${item.id}')`})).join('') || `<div class="empty-state">Нет целей в этой категории дороже ставки</div>`}</div>
     </article>
   </section>`;
 }
 
-function selectSource(id) {
-  if (!state.sourceInventory.includes(id)) { toast('Предмет отсутствует в инвентаре'); return; }
-  state.sourceId = id;
-  if (itemById(state.targetId)?.value <= (itemById(id)?.value || 0) + state.upgradeBalance) state.targetId = null;
+function toggleSourceIndex(index) {
+  if (!Number.isInteger(index) || index < 0 || index >= state.sourceInventory.length) { toast('Предмет отсутствует в инвентаре'); return; }
+  if (state.sourceIndexes.includes(index)) {
+    state.sourceIndexes = state.sourceIndexes.filter(selected=>selected!==index);
+  } else {
+    if (state.sourceIndexes.length >= 3) { toast('Можно выбрать не более трёх предметов'); return; }
+    state.sourceIndexes.push(index);
+  }
+  if (itemById(state.targetId)?.value <= sourceValue() + state.upgradeBalance) state.targetId = null;
   persist();
   render();
-  toast(`${itemById(id).name} выбран как исходный предмет`);
+}
+
+function removeSourceIndex(index) {
+  state.sourceIndexes = state.sourceIndexes.filter(selected=>selected!==index);
+  if (itemById(state.targetId)?.value <= sourceValue() + state.upgradeBalance) state.targetId = null;
+  persist();
+  render();
 }
 
 function selectTarget(id) {
   const item = itemById(id);
-  const source = itemById(state.sourceId);
   if (!targetIsEnabled(item)) { toast('Этот подарок сейчас выключен в апгрейдере'); return; }
-  if (source && item && item.value <= source.value + state.upgradeBalance) {
+  if (state.sourceIndexes.length && item && item.value <= sourceValue() + state.upgradeBalance) {
     toast('Цель должна быть дороже общей ставки');
     return;
   }
@@ -467,29 +582,20 @@ function selectTarget(id) {
   toast(`Цель выбрана: ${item.name}`);
 }
 
-function setUpgradeBalance(value) {
-  const amount = currencyInputToStars(value);
-  if (!Number.isSafeInteger(amount) || amount < 0) { toast('Введите корректную сумму'); return; }
-  if (amount > state.balance) { toast('Сумма превышает текущий баланс'); return; }
-  state.upgradeBalance = amount;
-  if (itemById(state.targetId)?.value <= (itemById(state.sourceId)?.value || 0) + amount) state.targetId = null;
-  render();
-}
-
 function filterInventory() {
   const query = ($('#sourceSearch')?.value || '').toLowerCase();
   const sort = $('#sourceSort')?.value;
-  let items = state.sourceInventory.map(itemById).filter(Boolean).filter(item => item.name.toLowerCase().includes(query));
-  if (sort === 'priceAsc') items.sort((a,b)=>a.value-b.value);
-  if (sort === 'priceDesc') items.sort((a,b)=>b.value-a.value);
-  $('#sourceGrid').innerHTML = items.length ? items.map(item=>itemCard(item,{selected:item.id===state.sourceId,click:`selectSource('${item.id}')`})).join('') : `<div class="empty-state">Нет предметов по запросу</div>`;
+  let items = state.sourceInventory.map((id,index)=>({item:itemById(id),index})).filter(entry=>entry.item?.name.toLowerCase().includes(query));
+  if (sort === 'priceAsc') items.sort((a,b)=>a.item.value-b.item.value);
+  if (sort === 'priceDesc') items.sort((a,b)=>b.item.value-a.item.value);
+  $('#sourceGrid').innerHTML = items.length ? items.map(({item,index})=>inventoryInstanceCard(item,index,{selected:state.sourceIndexes.includes(index)})).join('') : `<div class="empty-state">Нет предметов по запросу</div>`;
 }
 
 function filterTargets() {
   const query = ($('#targetSearch')?.value || '').toLowerCase();
   const rarity = $('#targetRarity')?.value || '';
   const sort = $('#targetSort')?.value;
-  const minimumValue = (itemById(state.sourceId)?.value || 0) + state.upgradeBalance;
+  const minimumValue = sourceValue() + state.upgradeBalance;
   let items = allItems().filter(item => targetIsEnabled(item) && item.category===state.category && item.value > minimumValue && item.name.toLowerCase().includes(query) && (!rarity || item.rarity === rarity));
   if (sort === 'asc') items.sort((a,b)=>a.value-b.value);
   if (sort === 'desc') items.sort((a,b)=>b.value-a.value);
@@ -507,7 +613,9 @@ function openSelector(kind) {
       <select class="filter" id="modalRarity" onchange="filterModal('${kind}')"><option value="">Редкость</option>${Object.keys(RARITY_COLORS).map(rarity=>`<option>${rarity}</option>`).join('')}</select>
       <select class="filter" id="modalSort" onchange="filterModal('${kind}')"><option value="default">Сортировка по стоимости</option><option value="asc">По возрастанию</option><option value="desc">По убыванию</option></select>
     </div>
-    <div class="modal-grid" id="modalGrid">${(isSource ? state.sourceInventory.map(itemById).filter(Boolean) : allItems().filter(item=>targetIsEnabled(item)&&item.category===state.category&&item.value > ((itemById(state.sourceId)?.value || 0) + state.upgradeBalance))).map(item => itemCard(item,{selected:item.id === (isSource?state.sourceId:state.targetId),click:`selectFromModal('${kind}','${item.id}')`})).join('')}</div>
+    <div class="modal-grid" id="modalGrid">${isSource
+      ? state.sourceInventory.map((id,index)=>({item:itemById(id),index})).filter(entry=>entry.item).map(({item,index})=>inventoryInstanceCard(item,index,{selected:state.sourceIndexes.includes(index)})).join('')
+      : allItems().filter(item=>targetIsEnabled(item)&&item.category===state.category&&item.value > (sourceValue() + state.upgradeBalance)).map(item => itemCard(item,{selected:item.id===state.targetId,click:`selectFromModal('${kind}','${item.id}')`})).join('')}</div>
   </div>`;
   document.body.appendChild(backdrop);
   backdrop.onclick = event => { if(event.target === backdrop) closeModal(); };
@@ -519,26 +627,29 @@ function filterModal(kind) {
   const query = ($('#modalSearch')?.value || '').toLowerCase();
   const rarity = $('#modalRarity')?.value || '';
   const sort = $('#modalSort')?.value;
-  const minimumValue = (itemById(state.sourceId)?.value || 0) + state.upgradeBalance;
-  let items = (isSource ? state.sourceInventory.map(itemById).filter(Boolean) : allItems().filter(item=>targetIsEnabled(item)&&item.category===state.category&&item.value > minimumValue)).filter(item=>item.name.toLowerCase().includes(query) && (!rarity || item.rarity===rarity));
+  const minimumValue = sourceValue() + state.upgradeBalance;
+  if (isSource) {
+    let entries = state.sourceInventory.map((id,index)=>({item:itemById(id),index})).filter(entry=>entry.item?.name.toLowerCase().includes(query) && (!rarity || entry.item.rarity===rarity));
+    if(sort==='asc') entries.sort((a,b)=>a.item.value-b.item.value);
+    if(sort==='desc') entries.sort((a,b)=>b.item.value-a.item.value);
+    $('#modalGrid').innerHTML = entries.length ? entries.map(({item,index})=>inventoryInstanceCard(item,index,{selected:state.sourceIndexes.includes(index)})).join('') : `<div class="empty-state">Ничего не найдено</div>`;
+    return;
+  }
+  let items = allItems().filter(item=>targetIsEnabled(item)&&item.category===state.category&&item.value > minimumValue&&item.name.toLowerCase().includes(query) && (!rarity || item.rarity===rarity));
   if(sort==='asc') items.sort((a,b)=>a.value-b.value);
   if(sort==='desc') items.sort((a,b)=>b.value-a.value);
-  $('#modalGrid').innerHTML = items.length ? items.map(item=>itemCard(item,{selected:item.id === (isSource?state.sourceId:state.targetId),click:`selectFromModal('${kind}','${item.id}')`})).join('') : `<div class="empty-state">Ничего не найдено</div>`;
+  $('#modalGrid').innerHTML = items.length ? items.map(item=>itemCard(item,{selected:item.id===state.targetId,click:`selectFromModal('${kind}','${item.id}')`})).join('') : `<div class="empty-state">Ничего не найдено</div>`;
 }
 
 function selectFromModal(kind,id) {
-  if(kind==='source') {
-    state.sourceId=id;
-    if (itemById(state.targetId)?.value <= (itemById(id)?.value || 0) + state.upgradeBalance) state.targetId = null;
-  } else {
-    const target = itemById(id);
-    if (!targetIsEnabled(target)) { toast('Этот подарок сейчас выключен в апгрейдере'); return; }
-    if (target?.value <= (itemById(state.sourceId)?.value || 0) + state.upgradeBalance) {
-      toast('Цель должна быть дороже общей ставки');
-      return;
-    }
-    state.targetId=id;
+  if (kind === 'source') return;
+  const target = itemById(id);
+  if (!targetIsEnabled(target)) { toast('Этот подарок сейчас выключен в апгрейдере'); return; }
+  if (target?.value <= sourceValue() + state.upgradeBalance) {
+    toast('Цель должна быть дороже общей ставки');
+    return;
   }
+  state.targetId=id;
   persist();
   closeModal();
   render();
@@ -550,12 +661,12 @@ function closeModal() {
 }
 
 function inventoryPage() {
-  const items = state.sourceInventory.map(itemById).filter(Boolean);
+  const items = state.sourceInventory.map((id,index)=>({item:itemById(id),index})).filter(entry=>entry.item);
   return `<main class="main page-enter">
     <div class="page-title"><div><h1>Инвентарь</h1><p>Ваши предметы</p></div><div class="balance-chip"><b>${items.length} предметов</b></div></div>
     <section class="inventory-panel"><div class="inventory-head"><h2>Мои предметы</h2><span>Коллекция ZovUp</span></div>
       <div class="tools"><input class="search" id="fullInvSearch" placeholder="Поиск предмета" oninput="filterFullInventory()"><select class="filter" id="fullInvSort" onchange="filterFullInventory()"><option value="default">Сортировка</option><option value="asc">По возрастанию цены</option><option value="desc">По убыванию цены</option></select></div>
-      <div class="inventory-grid" id="fullInventoryGrid">${items.length ? items.map(item=>itemCard(item,{selected:item.id===state.sourceId,click:`selectSource('${item.id}');navigate('upgrader')`})).join('') : `<div class="empty-state">Инвентарь пока пуст</div>`}</div>
+      <div class="inventory-grid" id="fullInventoryGrid">${items.length ? items.map(({item,index})=>inventoryInstanceCard(item,index,{actions:true})).join('') : `<div class="empty-state">Инвентарь пока пуст</div>`}</div>
     </section>
   </main>`;
 }
@@ -563,10 +674,38 @@ function inventoryPage() {
 function filterFullInventory() {
   const query = ($('#fullInvSearch')?.value || '').toLowerCase();
   const sort = $('#fullInvSort')?.value;
-  let items = state.sourceInventory.map(itemById).filter(Boolean).filter(item=>item.name.toLowerCase().includes(query));
-  if(sort==='asc') items.sort((a,b)=>a.value-b.value);
-  if(sort==='desc') items.sort((a,b)=>b.value-a.value);
-  $('#fullInventoryGrid').innerHTML = items.length ? items.map(item=>itemCard(item,{selected:item.id===state.sourceId,click:`selectSource('${item.id}');navigate('upgrader')`})).join('') : `<div class="empty-state">Предметов нет</div>`;
+  let items = state.sourceInventory.map((id,index)=>({item:itemById(id),index})).filter(entry=>entry.item?.name.toLowerCase().includes(query));
+  if(sort==='asc') items.sort((a,b)=>a.item.value-b.item.value);
+  if(sort==='desc') items.sort((a,b)=>b.item.value-a.item.value);
+  $('#fullInventoryGrid').innerHTML = items.length ? items.map(({item,index})=>inventoryInstanceCard(item,index,{actions:true})).join('') : `<div class="empty-state">Предметов нет</div>`;
+}
+
+function upgradeInventoryItem(index) {
+  if (!state.sourceInventory[index]) { toast('Предмет уже отсутствует в инвентаре'); return; }
+  state.sourceIndexes = [index];
+  state.targetId = null;
+  state.upgradeBalance = 0;
+  state.view = 'upgrader';
+  render();
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+
+async function sellInventoryItem(index) {
+  const item = itemById(state.sourceInventory[index]);
+  if (!item || state.sellingIndex !== null) { toast('Предмет уже отсутствует в инвентаре'); return; }
+  state.sellingIndex = index;
+  render();
+  try {
+    applyServerState(await api('/api/items/sell',{index}));
+    state.sourceIndexes = [];
+    state.sellingIndex = null;
+    render();
+    toast(`Продано за ${formatPrice(item.value)}`);
+  } catch (error) {
+    state.sellingIndex = null;
+    render();
+    toast(error.message);
+  }
 }
 
 function profilePage() {
@@ -613,6 +752,7 @@ function caseDetailPage() {
     item:itemById(id),
     chance:totalWeight ? Number(weight) / totalWeight * 100 : 0,
   })).filter(drop => drop.gift && drop.item);
+  const lastPrizes = state.lastCasePrizes || [];
   const affordable = state.balance >= box.price * state.caseQuantity;
   return `<main class="main page-enter">
     <button class="case-back" onclick="navigate('cases')">← Все кейсы</button>
@@ -632,6 +772,7 @@ function caseDetailPage() {
     </section>
     <div class="section-head"><h2>Шансы выпадения</h2><span class="control-label">${drops.length} предметов</span></div>
     <section class="item-grid case-drops">${drops.map(({gift,item,chance})=>`<article class="item-card" style="--rarity:${RARITY_COLORS[item.rarity]}"><div class="item-visual">${gift.custom?customGiftVisual(gift,72):item.emoji}</div><b class="item-name">${escapeHtml(item.name)}</b><div class="item-meta"><span>${item.rarity}</span><b class="item-price">${chance.toFixed(2)}%</b></div><div class="case-drop-value">${formatPrice(item.value)}</div></article>`).join('')}</section>
+    ${lastPrizes.length ? `<div class="section-head"><h2>Последнее открытие</h2></div><section class="recent-case-prizes">${lastPrizes.map(gift=>`<article class="recent-case-prize">${giftVisual(gift,48)}<div><b>${escapeHtml(gift.n)}</b><small>${formatPrice(gift.v)}</small></div></article>`).join('')}</section>` : ''}
   </main>`;
 }
 
@@ -659,6 +800,7 @@ async function openRealCase(id, count = state.caseQuantity) {
     applyServerState(result);
     const prizeIds = result.prizeIds || [result.prizeId];
     const prizes = prizeIds.map(prizeId => state.gifts.find(item => item.id === prizeId)).filter(Boolean);
+    state.lastCasePrizes = prizes;
     showCaseReel(prizes, box, state.quickSpin);
     await new Promise(resolve => setTimeout(resolve, state.quickSpin ? 1050 : 5000));
     state.opening = false;
@@ -677,16 +819,19 @@ function showCaseReel(prizes, box, quick = false) {
   const backdrop = document.createElement('div');
   backdrop.className = `modal-backdrop case-opening ${quick?'quick':''}`;
   backdrop.innerHTML = `<div class="modal case-reel-modal"><div class="modal-head"><h2>${escapeHtml(box.name)} · ${prizes.length} ${prizes.length===1?'открытие':'открытия'}</h2></div>${prizes.map((prize,index)=>{
-    const reel = [];
-    while (reel.length < 35) reel.push(...pool);
-    reel.splice(34, reel.length - 34, prize);
-    return `<div class="case-reel-wrap"><div class="case-reel-marker"></div><div class="case-reel-track" data-result="${index}">${reel.slice(0,35).map(item=>`<div class="case-reel-item">${giftVisual(item,70)}<b>${escapeHtml(item.n)}</b><small>${formatPrice(item.v)}</small></div>`).join('')}</div></div>`;
+    const landingIndex = 35;
+    const reel = Array.from({length:72},(_,cardIndex)=>cardIndex===landingIndex ? prize : pool[(cardIndex*7+index*3)%pool.length]);
+    return `<div class="case-reel-wrap"><div class="case-reel-marker"></div><div class="case-reel-track" data-result="${index}" data-landing="${landingIndex}">${reel.map(item=>`<div class="case-reel-item">${giftVisual(item,70)}<b>${escapeHtml(item.n)}</b><small>${formatPrice(item.v)}</small></div>`).join('')}</div></div>`;
   }).join('')}</div>`;
   document.body.appendChild(backdrop);
   initCustomGifts(backdrop);
   $$('.case-reel-track',backdrop).forEach(track => {
     const reelWrap = track.parentElement;
-    requestAnimationFrame(() => { track.style.transform = `translateX(${-34 * 116 - 58 + reelWrap.clientWidth / 2}px)`; });
+    const landing = track.children[Number(track.dataset.landing)];
+    requestAnimationFrame(() => {
+      const offset = landing.offsetLeft + landing.offsetWidth/2 - reelWrap.clientWidth/2;
+      track.style.transform = `translateX(${-offset}px)`;
+    });
   });
   window.setTimeout(() => backdrop.remove(), quick ? 1100 : 5100);
 }
@@ -868,11 +1013,12 @@ window.navigate = navigate;
 window.toggleProfileMenu = toggleProfileMenu;
 window.setCategory = setCategory;
 window.setChance = setChance;
-window.setUpgradeBalance = setUpgradeBalance;
+window.updateUpgradeSlider = updateUpgradeSlider;
 window.setMultiplier = setMultiplier;
 window.resetUpgrade = resetUpgrade;
 window.previewUpgrade = previewUpgrade;
-window.selectSource = selectSource;
+window.toggleSourceIndex = toggleSourceIndex;
+window.removeSourceIndex = removeSourceIndex;
 window.selectTarget = selectTarget;
 window.filterInventory = filterInventory;
 window.filterTargets = filterTargets;
@@ -881,6 +1027,8 @@ window.filterModal = filterModal;
 window.selectFromModal = selectFromModal;
 window.closeModal = closeModal;
 window.filterFullInventory = filterFullInventory;
+window.upgradeInventoryItem = upgradeInventoryItem;
+window.sellInventoryItem = sellInventoryItem;
 window.openRealCase = openRealCase;
 window.openCaseDetail = openCaseDetail;
 window.setCaseQuantity = setCaseQuantity;
