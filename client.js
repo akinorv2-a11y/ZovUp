@@ -43,6 +43,7 @@ function initCustomAnimations(root = document) {
     if (element.dataset.loading) continue;
     element.dataset.loading = 'true';
     const url = element.dataset.tgs;
+    const staticFrame = element.dataset.static === 'true';
     if (!animationDataCache.has(url)) {
       animationDataCache.set(url, fetch(url, { credentials: 'same-origin' }).then(response => {
         if (!response.ok) throw new Error(`Не удалось загрузить анимацию (${response.status})`);
@@ -57,10 +58,13 @@ function initCustomAnimations(root = document) {
       element.player = window.lottie.loadAnimation({
         container: element,
         renderer: 'svg',
-        loop: true,
-        autoplay: true,
+        loop: !staticFrame,
+        autoplay: !staticFrame,
         animationData: JSON.parse(JSON.stringify(animationData)),
       });
+      if (staticFrame) {
+        element.player.addEventListener('DOMLoaded', () => element.player?.goToAndStop(0, true), { once: true });
+      }
     }).catch(error => {
       console.error('Could not render Telegram gift animation:', error);
       element.textContent = '🎁';
@@ -154,8 +158,8 @@ function pc(probability) {
   return (text.includes('.') ? text.replace(/\.?0+$/, '') : text) + '%';
 }
 
-function card(gift, extra = '', classes = '', animate = true) {
-  return `<div class="it r${rar(gift.v)} ${classes}"><div class="e">${ic(gift.id, undefined, animate)}</div><div class="n">${esc(gift.n)}</div><div class="v">★ ${fmt(gift.v)}</div>${extra}</div>`;
+function card(gift, extra = '', classes = '', animate = true, staticFrame = false) {
+  return `<div class="it r${rar(gift.v)} ${classes}"><div class="e">${ic(gift.id, undefined, animate, staticFrame)}</div><div class="n">${esc(gift.n)}</div><div class="v">★ ${fmt(gift.v)}</div>${extra}</div>`;
 }
 
 function pulse() {
@@ -259,10 +263,27 @@ function caseV() {
   const box = allC().find(item => item.id === cid);
   if (!box) return casesV();
   const totalWeight = box.items.reduce((sum, item) => sum + item[1], 0);
+  const reel = weightedVisualGifts(box.items, 46);
+  const staticGiftIds = new Set();
+  const reelHtml = reel.map(gift => {
+    const staticFrame = gift.custom && !staticGiftIds.has(gift.id);
+    if (staticFrame) staticGiftIds.add(gift.id);
+    return card(gift, '', '', false, staticFrame);
+  }).join('');
   return `<button onclick="go('cases')">← Назад</button><h2 style="margin-top:12px;display:flex;align-items:center;gap:10px">${cbox(box, 34)} ${esc(box.name)}</h2><div class="cbx" id="cbx">${cbox(box, 96)}</div>
-<div class="rl"><div class="tk" id="tk">${[...Array(6)].map(() => card(gm(box.items[0][0]))).join('')}</div></div>
+<div class="rl"><div class="tk" id="tk">${reelHtml}</div></div>
 <div class="row"><button class="pri" id="ob" onclick="openC('${esc(box.id)}')">Открыть за ★ ${fmt(box.price)}</button></div>
-<h3>Что может выпасть</h3><div class="grid">${[...box.items].sort((a, b) => b[1] - a[1]).map(item => card(gm(item[0]), `<small>${pc(item[1] / totalWeight)}</small>`)).join('')}</div>`;
+<h3>Что может выпасть</h3><div class="grid">${[...box.items].sort((a, b) => b[1] - a[1]).map(item => card(gm(item[0]), `<small>${pc(item[1] / totalWeight)}</small>`, '', false, gm(item[0]).custom)).join('')}</div>`;
+}
+
+function weightedVisualGifts(items, count) {
+  const gifts = items.slice(0, count).map(([id]) => gm(id));
+  while (gifts.length < count) gifts.push(weightedVisualGift(items));
+  for (let index = gifts.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(Math.random() * (index + 1));
+    [gifts[index], gifts[swapIndex]] = [gifts[swapIndex], gifts[index]];
+  }
+  return gifts;
 }
 
 function weightedVisualGift(items) {
@@ -300,10 +321,17 @@ async function openC(id) {
   const box = allC().find(item => item.id === id);
   const winnerIndex = 38;
   const track = $('#tk');
+  stopCustomAnimations(track);
   track.style.transition = 'none';
   track.style.transform = 'translateX(0)';
-  track.innerHTML = [...Array(46)].map((_, index) =>
-    card(index === winnerIndex ? gift : weightedVisualGift(box.items), '', '', index === winnerIndex)).join('');
+  const reel = weightedVisualGifts(box.items, 46);
+  reel[winnerIndex] = gift;
+  const staticGiftIds = new Set();
+  track.innerHTML = reel.map(item => {
+    const staticFrame = item.custom && !staticGiftIds.has(item.id);
+    if (staticFrame) staticGiftIds.add(item.id);
+    return card(item, '', '', false, staticFrame);
+  }).join('');
   initCustomAnimations(track);
   void track.offsetWidth;
   const trackWidth = track.parentElement.clientWidth;
