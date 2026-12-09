@@ -236,12 +236,12 @@ function itemCard(item, options = {}) {
 function inventoryInstanceCard(item,index,{selected=false,actions=false}={}) {
   const gift = state.gifts.find(candidate=>candidate.id===item.id);
   return `<article class="item-card inventory-instance${selected?' selected':''}" style="--rarity:${RARITY_COLORS[item.rarity]}" ${actions?'':`onclick="toggleSourceIndex(${index})"`}>
-    <div class="item-visual">${giftVisual(gift || item,52)}</div>
+    <div class="item-visual">${giftVisual(gift || item,156)}</div>
     <b class="item-name">${escapeHtml(item.name)}</b>
     <div class="item-meta">${rarityChip(item)}<span class="item-price">${formatPrice(item.value)}</span></div>
     <div class="inventory-item-actions">
       ${actions
-        ? `<button onclick="event.stopPropagation();upgradeInventoryItem(${index})">Улучшить</button><button class="sell-action" title="Продать за ${formatPrice(item.value)}" aria-label="Продать за ${formatPrice(item.value)}" onclick="event.stopPropagation();sellInventoryItem(${index})" ${state.sellingIndex===index?'disabled':''}>${state.sellingIndex===index?'Продаём…':'Продать'}</button>`
+        ? `<button onclick="event.stopPropagation();upgradeInventoryItem(${index})">Улучшить</button><button class="sell-action" title="Продать за ${formatPrice(item.value)}" aria-label="Продать за ${formatPrice(item.value)}" onclick="event.stopPropagation();sellInventoryItem(${index})" ${state.sellingIndex===index?'disabled':''}>${state.sellingIndex===index?'Продаём…':'Продать'}</button><button type="button" class="withdraw-action" title="Вывод">Вывод</button>`
         : `<button onclick="event.stopPropagation();toggleSourceIndex(${index})">${selected?'Убрать из ставки':'Добавить в ставку'}</button>`}
     </div>
   </article>`;
@@ -1143,7 +1143,7 @@ window.issueToAccount = issueToAccount;
 
 document.addEventListener('click', event => {
   const clicked = event.target.closest('button, .item-card');
-  if (clicked && !clicked.disabled && !clicked.classList.contains('sound-toggle')) {
+  if (clicked && !clicked.disabled && !clicked.classList.contains('sound-toggle') && !clicked.classList.contains('withdraw-action')) {
     const sound = clicked.matches('.nav button') ? 'nav'
       : clicked.matches('.inventory-item-actions .sell-action') ? 'sell'
       : clicked.matches('.inventory-item-actions button') ? 'select'
