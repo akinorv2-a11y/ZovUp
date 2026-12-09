@@ -49,6 +49,7 @@ db.exec(`
     opened INTEGER NOT NULL DEFAULT 0,
     upgrades_won INTEGER NOT NULL DEFAULT 0,
     cashback INTEGER NOT NULL DEFAULT 0,
+    daily_bonus_claimed_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
   );
   CREATE UNIQUE INDEX IF NOT EXISTS users_username_nocase_idx ON users(username COLLATE NOCASE);
@@ -85,6 +86,23 @@ db.exec(`
     username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
     expires_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS bonus_claims (
+    username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    claimed_at TEXT NOT NULL,
+    PRIMARY KEY (username, type)
+  );
+  CREATE TABLE IF NOT EXISTS operations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    gift_id TEXT,
+    gift_name TEXT NOT NULL,
+    value INTEGER NOT NULL,
+    won INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  );
   CREATE INDEX IF NOT EXISTS sessions_username_idx ON sessions(username);
 `);
 const caseColumns = db.prepare('PRAGMA table_info(cases)').all();
@@ -97,6 +115,10 @@ if (!caseColumns.some(column => column.name === 'preview_type')) {
 if (!db.prepare('PRAGMA table_info(custom_gifts)').all()
   .some(column => column.name === 'upgrade_enabled')) {
   db.exec('ALTER TABLE custom_gifts ADD COLUMN upgrade_enabled INTEGER NOT NULL DEFAULT 1 CHECK (upgrade_enabled IN (0, 1))');
+}
+if (!db.prepare('PRAGMA table_info(users)').all()
+  .some(column => column.name === 'daily_bonus_claimed_at')) {
+  db.exec('ALTER TABLE users ADD COLUMN daily_bonus_claimed_at TEXT');
 }
 db.prepare("DELETE FROM cases WHERE id = 'start'").run();
 db.prepare(`
@@ -257,6 +279,12 @@ function userView(row) {
 }
 
 function stateFor(session) {
+  const config = key => db.prepare('SELECT value FROM app_config WHERE key = ?').get(key)?.value;
+  const operationRows = db.prepare(`
+    SELECT id, username, display_name, type, gift_id, gift_name, value, won, created_at
+    FROM operations ORDER BY id DESC LIMIT 12
+  `).all();
+  const claimRows = db.prepare('SELECT type, claimed_at FROM bonus_claims WHERE username = ?').all(session.username);
   return {
     user: userView(db.prepare('SELECT * FROM users WHERE username = ?').get(session.username)),
     gifts: [...GIFTS, ...customGifts()],
@@ -269,6 +297,15 @@ function stateFor(session) {
       price: Number(row.price),
       items: JSON.parse(row.items),
     })),
+    operations: operationRows,
+    online: Number(config('online_override') || db.prepare('SELECT COUNT(*) AS count FROM users').get().count),
+    bonuses: {
+      dailyAmount: Number(config('daily_bonus_amount') || 10),
+      dailyCooldownHours: Number(config('daily_bonus_cooldown_hours') || 24),
+      activityAmount: Number(config('activity_bonus_amount') || 25),
+      inviteAmount: Number(config('invite_bonus_amount') || 50),
+    },
+    bonusClaims: claimRows,
   };
 }
 
@@ -583,6 +620,73 @@ async function handleApi(req, res, url) {
     return json(res, 200, stateFor(session));
   }
 
+  if (method === 'GET' && path === '/api/admin/settings') {
+    requireAdmin(session);
+    const values = db.prepare('SELECT key, value FROM app_config').all();
+    const settings = Object.fromEntries(values.map(row => [row.key, row.value]));
+    return json(res, 200, {
+      online: Number(settings.online_override || db.prepare('SELECT COUNT(*) AS count FROM users').get().count),
+      dailyAmount: Number(settings.daily_bonus_amount || 10),
+      dailyCooldownHours: Number(settings.daily_bonus_cooldown_hours || 24),
+      activityAmount: Number(settings.activity_bonus_amount || 25),
+      inviteAmount: Number(settings.invite_bonus_amount || 50),
+    });
+  }
+
+  if (method === 'POST' && path === '/api/admin/settings') {
+    requireAdmin(session);
+    const body = await readBody(req);
+    const entries = {
+      online_override: body.online,
+      daily_bonus_amount: body.dailyAmount,
+      daily_bonus_cooldown_hours: body.dailyCooldownHours,
+      activity_bonus_amount: body.activityAmount,
+      invite_bonus_amount: body.inviteAmount,
+    };
+    for (const [key, value] of Object.entries(entries)) {
+      if (!Number.isFinite(Number(value)) || Number(value) < 0) throw httpError(400, 'Некорректная настройка');
+      db.prepare(`
+        INSERT INTO app_config (key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+      `).run(key, String(Math.floor(Number(value))));
+    }
+    return json(res, 200, { ...stateFor(session), ok: true });
+  }
+
+  if (method === 'POST' && path === '/api/bonuses/claim') {
+    requireUser(session);
+    const body = await readBody(req);
+    const type = String(body.type || '');
+    if (!['daily', 'activity', 'invite'].includes(type)) throw httpError(400, 'Неизвестный бонус');
+    const configKey = {
+      daily:'daily_bonus_amount',
+      activity:'activity_bonus_amount',
+      invite:'invite_bonus_amount',
+    }[type];
+    const amount = Number(db.prepare('SELECT value FROM app_config WHERE key = ?').get(configKey)?.value
+      || (type === 'daily' ? 10 : type === 'activity' ? 25 : 50));
+    const claim = db.prepare('SELECT claimed_at FROM bonus_claims WHERE username = ? AND type = ?')
+      .get(session.username, type);
+    const cooldownHours = type === 'daily'
+      ? Number(db.prepare("SELECT value FROM app_config WHERE key = 'daily_bonus_cooldown_hours'").get()?.value || 24)
+      : 24;
+    if (claim) {
+      const elapsed = Date.now() - new Date(claim.claimed_at).getTime();
+      if (elapsed < cooldownHours * 60 * 60 * 1000) {
+        throw httpError(409, 'Бонус будет доступен позже');
+      }
+    }
+    const result = transaction(() => {
+      db.prepare('UPDATE users SET balance = balance + ? WHERE username = ?').run(amount, session.username);
+      db.prepare(`
+        INSERT INTO bonus_claims (username, type, claimed_at) VALUES (?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(username, type) DO UPDATE SET claimed_at = excluded.claimed_at
+      `).run(session.username, type);
+    });
+    void result;
+    return json(res, 200, stateFor(session));
+  }
+
   if (method === 'POST' && path === '/api/cases/open') {
     requireUser(session);
     const body = await readBody(req);
@@ -599,6 +703,11 @@ async function handleApi(req, res, url) {
         UPDATE users SET balance = balance - ?, inventory = ?, opened = opened + 1
         WHERE username = ?
       `).run(box.price, JSON.stringify(inventory), session.username);
+      const prize = getGift(prizeId);
+      db.prepare(`
+        INSERT INTO operations (username, display_name, type, gift_id, gift_name, value, won)
+        VALUES (?, ?, 'case', ?, ?, ?, 1)
+      `).run(session.username, user.display_name, prizeId, prize.n, prize.v);
       return prizeId;
     });
     return json(res, 200, { ...stateFor(session), prizeId: opened });
@@ -668,6 +777,10 @@ async function handleApi(req, res, url) {
           upgrades_won = upgrades_won + ?, cashback = cashback + ?
         WHERE username = ?
       `).run(balance, JSON.stringify(inventory), won ? 1 : 0, cashback, session.username);
+      db.prepare(`
+        INSERT INTO operations (username, display_name, type, gift_id, gift_name, value, won)
+        VALUES (?, ?, 'upgrade', ?, ?, ?, ?)
+      `).run(session.username, user.display_name, won ? target.id : null, won ? target.n : 'Апгрейд', stake, won ? 1 : 0);
       return { won, prizeId: won ? target.id : null, itemIds: items, stake, cashback };
     });
     return json(res, 200, { ...stateFor(session), ...result });
