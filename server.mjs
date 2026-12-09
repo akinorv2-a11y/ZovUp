@@ -90,6 +90,7 @@ db.exec(`
     username TEXT NOT NULL,
     display_name TEXT NOT NULL,
     type TEXT NOT NULL,
+    gift_id TEXT,
     gift_name TEXT NOT NULL,
     value INTEGER NOT NULL,
     won INTEGER NOT NULL,
@@ -103,6 +104,10 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS sessions_username_idx ON sessions(username);
 `);
+if (!db.prepare('PRAGMA table_info(operations)').all()
+  .some(column => column.name === 'gift_id')) {
+  db.exec('ALTER TABLE operations ADD COLUMN gift_id TEXT');
+}
 const caseColumns = db.prepare('PRAGMA table_info(cases)').all();
 if (!caseColumns.some(column => column.name === 'preview')) {
   db.exec('ALTER TABLE cases ADD COLUMN preview BLOB');
@@ -275,7 +280,7 @@ function userView(row) {
 function stateFor(session) {
   const config = key => db.prepare('SELECT value FROM app_config WHERE key = ?').get(key)?.value;
   const operations = db.prepare(`
-    SELECT id, username, display_name, type, gift_name, value, won, created_at
+    SELECT id, username, display_name, type, gift_id, gift_name, value, won, created_at
     FROM operations ORDER BY id DESC LIMIT 20
   `).all();
   return {
@@ -688,9 +693,9 @@ async function handleApi(req, res, url) {
       `).run(box.price, JSON.stringify(inventory), session.username);
       const prize = getGift(prizeId);
       db.prepare(`
-        INSERT INTO operations (username, display_name, type, gift_name, value, won)
-        VALUES (?, ?, 'case', ?, ?, 1)
-      `).run(session.username, user.display_name, prize.n, prize.v);
+        INSERT INTO operations (username, display_name, type, gift_id, gift_name, value, won)
+        VALUES (?, ?, 'case', ?, ?, ?, 1)
+      `).run(session.username, user.display_name, prizeId, prize.n, prize.v);
       return prizeId;
     });
     return json(res, 200, { ...stateFor(session), prizeId: opened });
@@ -761,9 +766,9 @@ async function handleApi(req, res, url) {
         WHERE username = ?
       `).run(balance, JSON.stringify(inventory), won ? 1 : 0, cashback, session.username);
       db.prepare(`
-        INSERT INTO operations (username, display_name, type, gift_name, value, won)
-        VALUES (?, ?, 'upgrade', ?, ?, ?)
-      `).run(session.username, user.display_name, won ? target.n : 'Неудачный апгрейд', stake, won ? 1 : 0);
+        INSERT INTO operations (username, display_name, type, gift_id, gift_name, value, won)
+        VALUES (?, ?, 'upgrade', ?, ?, ?, ?)
+      `).run(session.username, user.display_name, won ? target.id : null, won ? target.n : 'Неудачный апгрейд', stake, won ? 1 : 0);
       return { won, prizeId: won ? target.id : null, itemIds: items, stake, cashback };
     });
     return json(res, 200, { ...stateFor(session), ...result });

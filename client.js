@@ -45,7 +45,8 @@ const state = {
   isAdmin: saved.isAdmin ?? true,
   language: saved.language ?? 'ru',
   currency: saved.currency ?? 'stars',
-  realCases: [], gifts: [], operationsServer: [], apiReady:false, opening:false
+  realCases: [], gifts: [], operationsServer: [], apiReady:false, opening:false,
+  casePreviewData:null
 };
 
 function persist() {
@@ -78,13 +79,48 @@ function applyServerState(data) {
   if (Array.isArray(data.cases)) state.realCases = data.cases;
   if (Array.isArray(data.gifts)) state.gifts = data.gifts;
   if (Array.isArray(data.operations)) state.operations = data.operations.map(operation => ({
-    type:operation.type, display_name:operation.display_name, gift_name:operation.gift_name,
+    type:operation.type, display_name:operation.display_name, gift_id:operation.gift_id, gift_name:operation.gift_name,
     value:operation.value, won:Boolean(operation.won),
   }));
   if (Number.isFinite(data.online)) state.online = data.online;
   if (data.bonuses) state.bonuses = data.bonuses;
   if (Array.isArray(data.bonusClaims)) state.bonusClaims = Object.fromEntries(data.bonusClaims.map(claim => [claim.type,claim.claimed_at]));
   persist();
+}
+
+const tgsCache = new Map();
+
+function customGiftVisual(gift, size = 64) {
+  if (!gift?.custom) return '';
+  return `<span class="tgsticker" data-tgs="/api/gifts/${encodeURIComponent(gift.id)}/animation" aria-label="${escapeHtml(gift.n)}" style="width:${size}px;height:${size}px"></span>`;
+}
+
+function initCustomGifts(root = document) {
+  if (!window.lottie) return;
+  root.querySelectorAll('.tgsticker[data-tgs]').forEach(async element => {
+    if (element.dataset.loaded) return;
+    element.dataset.loaded = 'true';
+    const url = element.dataset.tgs;
+    try {
+      if (!tgsCache.has(url)) {
+        tgsCache.set(url, fetch(url, {credentials:'same-origin'}).then(async response => {
+          if (!response.ok) throw new Error(`TGS ${response.status}`);
+          return new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json();
+        }));
+      }
+      const animationData = await tgsCache.get(url);
+      element.textContent = '';
+      window.lottie.loadAnimation({
+        container:element,
+        renderer:'svg',
+        loop:true,
+        autoplay:true,
+        animationData:JSON.parse(JSON.stringify(animationData)),
+      });
+    } catch {
+      element.textContent = '🎁';
+    }
+  });
 }
 
 function toast(message) {
@@ -153,7 +189,12 @@ function homePage() {
     </section>
     <div class="section-head"><h2>Последние операции</h2><button onclick="navigate('upgrader')">Все операции →</button></div>
     <section class="operations">${operations.length ? operations.map((operation,index) => `<article class="operation">
-      <div class="mini-avatar">${operation.won ? '✦' : '◈'}</div>
+      ${(() => {
+        const gift = state.gifts.find(item => item.id === operation.gift_id);
+        return gift?.custom
+          ? `<div class="mini-avatar">${customGiftVisual(gift,38)}</div>`
+          : `<div class="mini-avatar">${operation.won ? '✦' : '◈'}</div>`;
+      })()}
       <div class="operation-main"><b>${escapeHtml(operation.gift_name)}</b><span>${escapeHtml(operation.display_name || operation.user)} · ${operation.type === 'case' ? 'выбил из кейса' : (operation.won ? 'улучшил предмет' : 'неудачный апгрейд')}</span></div>
       <div class="operation-price">★ ${format(operation.value)}</div>
     </article>`).join('') : `<div class="operation"><div class="mini-avatar">◈</div><div class="operation-main"><b>Операций пока нет</b><span>Результаты кейсов и апгрейдов появятся здесь</span></div></div>`}    </section>
@@ -198,12 +239,12 @@ function chanceWheel() {
   const radius = 135, circumference = 2 * Math.PI * radius;
   const progress = circumference * state.chance / 100;
   return `<div class="wheel-wrap">
-    <div class="chance-wheel">
+    <div class="chance-wheel ${state.previewing?'spinning':''}">
       <svg viewBox="0 0 300 300" aria-label="Шанс улучшения ${state.chance}%">
         <defs><linearGradient id="wheelGradient" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#7652FF"/><stop offset=".55" stop-color="#347BFF"/><stop offset="1" stop-color="#39C9FF"/></linearGradient></defs>
-        <circle class="wheel-track" cx="150" cy="150" r="${radius}"/>
-        <circle class="wheel-ticks" cx="150" cy="150" r="124"/>
-        <circle class="wheel-progress" cx="150" cy="150" r="${radius}" stroke-dasharray="${progress} ${circumference-progress}"/>
+        <circle class="wheel-track" cx="150" cy="150" r="${radius}" transform="rotate(-90 150 150)"/>
+        <circle class="wheel-ticks" cx="150" cy="150" r="124" transform="rotate(-90 150 150)"/>
+        <circle class="wheel-progress" cx="150" cy="150" r="${radius}" transform="rotate(-90 150 150)" stroke-dasharray="${progress} ${circumference-progress}" pathLength="${circumference}"/>
       </svg>
       <div class="wheel-core">
         <div><strong>${state.chance}%</strong><span>ШАНС</span><div class="wheel-gem">✦</div></div>
@@ -518,7 +559,7 @@ async function openRealCase(id) {
     showCaseReel(gift || {n:'Подарок',v:box.price,custom:false}, box);
     setTimeout(() => {
       state.opening = false;
-      state.operations.unshift({ type:'case', display_name:'Вы', gift_name:gift?.n || 'Подарок', value:gift?.v || box.price, won:true });
+      state.operations.unshift({ type:'case', display_name:'Вы', gift_id:gift?.id || null, gift_name:gift?.n || 'Подарок', value:gift?.v || box.price, won:true });
       persist();
       render();
       showResultModal(true, {name:gift?.n || 'Подарок', emoji:'✦', value:gift?.v || box.price});
@@ -537,10 +578,14 @@ function showCaseReel(gift, box) {
   reel.splice(34, reel.length - 34, gift);
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
-  backdrop.innerHTML = `<div class="modal case-reel-modal"><div class="modal-head"><h2>${escapeHtml(box.name)}</h2></div><div class="case-reel-wrap"><div class="case-reel-marker"></div><div class="case-reel-track">${reel.slice(0,36).map(item=>`<div class="case-reel-item"><span>${item.custom?'🎁':'✦'}</span><b>${escapeHtml(item.n)}</b><small>★ ${format(item.v)}</small></div>`).join('')}</div></div></div>`;
+  backdrop.innerHTML = `<div class="modal case-reel-modal"><div class="modal-head"><h2>${escapeHtml(box.name)}</h2></div><div class="case-reel-wrap"><div class="case-reel-marker"></div><div class="case-reel-track">${reel.slice(0,36).map(item=>`<div class="case-reel-item">${item.custom?customGiftVisual(item,70):'<span>✦</span>'}<b>${escapeHtml(item.n)}</b><small>★ ${format(item.v)}</small></div>`).join('')}</div></div></div>`;
   document.body.appendChild(backdrop);
+  initCustomGifts(backdrop);
   const track = $('.case-reel-track', backdrop);
-  requestAnimationFrame(() => { track.style.transform = 'translateX(-3820px)'; });
+  const reelWrap = $('.case-reel-wrap', backdrop);
+  requestAnimationFrame(() => {
+    track.style.transform = `translateX(${-34 * 116 + reelWrap.clientWidth / 2}px)`;
+  });
   setTimeout(() => backdrop.remove(), 5000);
 }
 
@@ -562,7 +607,7 @@ function saveSettings() {
 function adminPage() {
   return `<main class="main page-enter"><div class="page-title"><div><h1>Админ-панель</h1><p>Настройки платформы и демо-бонусов</p></div></div>
   <section class="profile-card"><h2 style="font-size:17px">Основные настройки</h2><div class="tools three"><div><label>Онлайн</label><input class="search" id="adminOnline" type="number" min="0" value="${state.online}"></div><div><label>Ежедневный бонус ★</label><input class="search" id="adminDailyAmount" type="number" min="0" value="${state.bonuses.dailyAmount}"></div><div><label>Таймер часов</label><input class="search" id="adminDailyHours" type="number" min="1" value="${state.bonuses.dailyCooldownHours}"></div></div><div class="tools" style="grid-template-columns:1fr 1fr;margin-top:10px"><div><label>Бонус активности ★</label><input class="search" id="adminActivityAmount" type="number" min="0" value="${state.bonuses.activityAmount}"></div><div><label>Бонус приглашения ★</label><input class="search" id="adminInviteAmount" type="number" min="0" value="${state.bonuses.inviteAmount}"></div></div><button class="primary" style="margin-top:14px" onclick="saveAdminSettings()">Сохранить настройки</button></section>
-  <section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Создать кейс</h2><div class="tools"><input class="search" id="adminCaseName" placeholder="Название кейса"><input class="search" id="adminCasePrice" type="number" min="1" placeholder="Цена в ★"></div><label>Подарки и вес шанса</label><div class="tools three" style="grid-template-columns:repeat(2,minmax(0,1fr));height:220px;overflow:auto">${state.gifts.map(gift=>`<label class="gr"><input type="checkbox" id="adminGift_${gift.id}"><span style="flex:1">${escapeHtml(gift.n)} · ★ ${format(gift.v)}</span><input class="search" id="adminWeight_${gift.id}" type="number" min="0.00001" value="10" style="width:90px"></label>`).join('')}</div><button class="primary" style="margin-top:12px" onclick="createAdminCase()">Создать кейс</button></section>
+  <section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Создать кейс</h2><div class="tools"><input class="search" id="adminCaseName" placeholder="Название кейса"><input class="search" id="adminCasePrice" type="number" min="1" placeholder="Цена в ★"></div><label for="adminCasePreview">Аватарка кейса (PNG, JPG или WebP)</label><input class="search" id="adminCasePreview" type="file" accept="image/png,image/jpeg,image/webp" onchange="previewAdminCase(this)" style="padding:8px"><div id="adminCasePreviewBox" style="margin:8px 0"></div><label>Подарки и вес шанса</label><div class="tools three" style="grid-template-columns:repeat(2,minmax(0,1fr));height:220px;overflow:auto">${state.gifts.map(gift=>`<label class="gr"><input type="checkbox" id="adminGift_${gift.id}"><span style="flex:1">${escapeHtml(gift.n)} · ★ ${format(gift.v)}</span><input class="search" id="adminWeight_${gift.id}" type="number" min="0.00001" value="10" style="width:90px"></label>`).join('')}</div><button class="primary" style="margin-top:12px" onclick="createAdminCase()">Создать кейс</button></section>
   <section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Добавить кастомный подарок</h2><div class="tools"><input class="search" id="adminCustomUrl" placeholder="t.me/nft/название"><input class="search" id="adminCustomValue" type="number" min="1" placeholder="Стоимость в ★"></div><button class="primary" style="margin-top:12px" onclick="addCustomGift()">Добавить подарок</button></section>
   ${state.realCases.length ? `<section class="profile-card" style="margin-top:14px"><h2 style="font-size:17px">Существующие кейсы</h2>${state.realCases.map(box=>`<div class="gr"><b style="flex:1">${escapeHtml(box.name)} · ★ ${format(box.price)}</b><button class="dng" onclick="deleteAdminCase('${box.id}')">Удалить</button></div>`).join('')}</section>` : ''}
   </main>`;
@@ -590,6 +635,22 @@ function saveAdminSettings() {
   }
 }
 
+function previewAdminCase(input) {
+  const file = input.files?.[0];
+  state.casePreviewData = null;
+  const box = $('#adminCasePreviewBox');
+  if (box) box.innerHTML = '';
+  if (!file) return;
+  if (!['image/png','image/jpeg','image/webp'].includes(file.type)) { toast('Выберите PNG, JPG или WebP'); input.value=''; return; }
+  if (file.size > 2 * 1024 * 1024) { toast('Аватарка не больше 2 МБ'); input.value=''; return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    state.casePreviewData = reader.result;
+    if (box) box.innerHTML = `<img src="${reader.result}" alt="" style="width:110px;height:110px;object-fit:contain;border:1px solid var(--border);border-radius:16px;background:var(--card)">`;
+  };
+  reader.readAsDataURL(file);
+}
+
 async function createAdminCase() {
   const name = $('#adminCaseName')?.value.trim();
   const price = Number($('#adminCasePrice')?.value);
@@ -599,7 +660,7 @@ async function createAdminCase() {
   if (!Number.isSafeInteger(price) || price < 1) { toast('Введите корректную цену'); return; }
   if (!items.length) { toast('Выберите хотя бы один подарок'); return; }
   try {
-    applyServerState(await api('/api/admin/cases', {name,price,em:'35',items}));
+    applyServerState(await api('/api/admin/cases', {name,price,em:'35',items,preview:state.casePreviewData}));
     toast('Кейс создан'); render();
   } catch (error) { toast(error.message); }
 }
@@ -657,6 +718,7 @@ function render() {
     bonusPage();
   $('#app').innerHTML = `<div class="shell">${header()}${page}${footer()}</div>`;
   if(window.lucide) window.lucide.createIcons();
+  initCustomGifts($('#app'));
 }
 
 window.navigate = navigate;
@@ -680,6 +742,7 @@ window.openItem = openItem;
 window.filterFullInventory = filterFullInventory;
 window.claimBonus = claimBonus;
 window.openRealCase = openRealCase;
+window.previewAdminCase = previewAdminCase;
 window.createAdminCase = createAdminCase;
 window.addCustomGift = addCustomGift;
 window.deleteAdminCase = deleteAdminCase;

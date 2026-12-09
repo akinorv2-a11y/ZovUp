@@ -139,6 +139,9 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .case-reel-item span { height:70px; display:grid; place-items:center; font-size:52px; }
 .case-reel-item b { max-width:100px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; }
 .case-reel-item small { color:var(--gold); margin-top:4px; }
+.tgsticker { display:inline-grid; place-items:center; overflow:hidden; vertical-align:middle; filter:drop-shadow(0 10px 10px rgba(4,7,22,.38)); }
+.tgsticker svg { width:100%; height:100%; }
+.case-reel-item .tgsticker { width:70px!important; height:70px!important; margin:0 0 8px; }
 .item-card {
   --rarity:#9DA8C7;
   position:relative; min-width:0; min-height:178px; overflow:hidden;
@@ -179,7 +182,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .slot-details span { color:var(--muted); }
 .wheel-wrap { display:grid; place-items:center; min-height:320px; }
 .chance-wheel { width:300px; height:300px; position:relative; display:grid; place-items:center; border-radius:50%; filter:drop-shadow(0 18px 28px rgba(4,7,22,.32)); }
-.chance-wheel svg { position:absolute; inset:0; width:100%; height:100%; transform:rotate(-90deg); overflow:visible; }
+.chance-wheel svg { position:absolute; inset:0; width:100%; height:100%; overflow:visible; }
 .wheel-track { fill:none; stroke:rgba(157,168,199,.08); stroke-width:10; }
 .wheel-progress { fill:none; stroke:url(#wheelGradient); stroke-width:10; stroke-linecap:round; stroke-dasharray:0 1000; transition:stroke-dasharray .7s cubic-bezier(.2,.8,.2,1); filter:drop-shadow(0 0 8px var(--blue)); }
 .wheel-ticks { fill:none; stroke:rgba(255,255,255,.12); stroke-width:2; stroke-dasharray:1 9; }
@@ -188,6 +191,13 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .wheel-core span { display:block; color:var(--muted); font-size:11px; letter-spacing:3px; text-align:center; }
 .wheel-gem { width:34px; height:34px; display:grid; place-items:center; margin:4px auto 0; border-radius:10px; background:linear-gradient(135deg,var(--purple),var(--cyan)); box-shadow:0 0 18px rgba(57,201,255,.25); }
 .wheel-needle { position:absolute; left:50%; bottom:-10px; width:18px; height:18px; transform:translateX(-50%) rotate(45deg); border-radius:4px 4px 8px 4px; background:var(--gold); box-shadow:0 0 16px rgba(255,200,61,.5); }
+.chance-wheel.spinning { animation:wheelGlow 1.1s ease-in-out infinite alternate; }
+.chance-wheel.spinning .wheel-needle { animation:needleSpin 1.2s cubic-bezier(.2,.8,.2,1) infinite; }
+.chance-wheel.spinning .wheel-gem { animation:gemSpin .8s linear infinite; }
+.chance-wheel.spinning .wheel-progress { filter:drop-shadow(0 0 14px var(--cyan)); }
+@keyframes wheelGlow { to { filter:drop-shadow(0 18px 34px rgba(52,123,255,.55)); } }
+@keyframes needleSpin { 50% { transform:translateX(-50%) rotate(225deg) scale(1.12); } 100% { transform:translateX(-50%) rotate(405deg); } }
+@keyframes gemSpin { to { transform:rotate(360deg); } }
 .control-bar { display:grid; grid-template-columns:1fr 250px 1fr; gap:12px; align-items:center; margin-top:16px; padding:14px; border:1px solid var(--border); border-radius:20px; background:rgba(29,34,56,.82); box-shadow:var(--shadow); }
 .control-block { min-width:0; }
 .control-label { color:var(--muted); font-size:11px; }
