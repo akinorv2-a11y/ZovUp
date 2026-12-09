@@ -244,7 +244,7 @@ function chanceWheel() {
         <defs><linearGradient id="wheelGradient" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#7652FF"/><stop offset=".55" stop-color="#347BFF"/><stop offset="1" stop-color="#39C9FF"/></linearGradient></defs>
         <circle class="wheel-track" cx="150" cy="150" r="${radius}" transform="rotate(-90 150 150)"/>
         <circle class="wheel-ticks" cx="150" cy="150" r="124" transform="rotate(-90 150 150)"/>
-        <circle class="wheel-progress" cx="150" cy="150" r="${radius}" transform="rotate(-90 150 150)" stroke-dasharray="${progress} ${circumference-progress}" pathLength="${circumference}"/>
+        <circle class="wheel-progress" cx="150" cy="150" r="${radius}" transform="rotate(-90 150 150)" stroke-dasharray="${state.chance} ${100-state.chance}" pathLength="100"/>
       </svg>
       <div class="wheel-core">
         <div><strong>${state.chance}%</strong><span>ШАНС</span><div class="wheel-gem">✦</div></div>
@@ -752,24 +752,24 @@ window.saveAdminSettings = saveAdminSettings;
 document.addEventListener('click', event => {
   if(state.profileMenu && !event.target.closest('.header-actions,.profile-menu')) {
     state.profileMenu=false;
-    async function initApp() {
-      const telegram = window.Telegram?.WebApp;
-      try {
-        const data = telegram?.initData
-          ? await api('/api/telegram/auth', {initData:telegram.initData})
-          : await api('/api/state');
-        applyServerState(data);
-        state.apiReady = true;
-      } catch (error) {
-        console.warn('ZovUp: данные сервера недоступны', error);
-      } finally {
-        render();
-      }
-    }
-
     render();
-    initApp();
   }
 });
 
+async function initApp() {
+  const telegram = window.Telegram?.WebApp;
+  try {
+    const data = telegram?.initData
+      ? await api('/api/telegram/auth', { initData:telegram.initData })
+      : await api('/api/state');
+    applyServerState(data);
+    state.apiReady = true;
+  } catch (error) {
+    console.warn('ZovUp: данные сервера недоступны', error);
+  } finally {
+    render();
+  }
+}
+
 render();
+initApp();
