@@ -1,6 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
@@ -8,6 +8,7 @@ import { gunzipSync } from 'node:zlib';
 
 const PORT = Number(process.env.PORT || 4174);
 const DB_PATH = resolve(process.env.ZOVUP_DB_PATH || 'data/zovup.sqlite');
+const LEGACY_DB_PATH = resolve('data/zovup.sqlite');
 const SESSION_DAYS = 7;
 const MAX_STARS = 1_000_000_000;
 const MAX_CASE_PREVIEW_BYTES = 2 * 1024 * 1024;
@@ -24,13 +25,18 @@ const GIFTS = [
   { id: 'pepe', n: 'Редкий Пепе', v: 5000000 },
 ];
 mkdirSync(dirname(DB_PATH), { recursive: true });
+if (DB_PATH !== LEGACY_DB_PATH && !existsSync(DB_PATH) && existsSync(LEGACY_DB_PATH)) {
+  const legacyDb = new DatabaseSync(LEGACY_DB_PATH);
+  legacyDb.exec(`VACUUM INTO '${DB_PATH.replaceAll("'", "''")}'`);
+  legacyDb.close();
+  console.log(`Migrated existing SQLite data to ${DB_PATH}.`);
+}
 const db = new DatabaseSync(DB_PATH);
 const usersTable = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
 if (usersTable) {
   const columns = db.prepare('PRAGMA table_info(users)').all();
   if (!columns.some(column => column.name === 'telegram_id')) {
-    db.exec('DROP TABLE IF EXISTS sessions; DROP TABLE users;');
-    console.log('Removed legacy password accounts for Telegram login.');
+    throw new Error(`Legacy users table detected in ${DB_PATH}; refusing to delete user data.`);
   }
 }
 db.exec(`
@@ -119,7 +125,6 @@ if (!db.prepare('PRAGMA table_info(custom_gifts)').all()
   .some(column => column.name === 'upgrade_enabled')) {
   db.exec('ALTER TABLE custom_gifts ADD COLUMN upgrade_enabled INTEGER NOT NULL DEFAULT 1 CHECK (upgrade_enabled IN (0, 1))');
 }
-db.prepare("DELETE FROM cases WHERE id = 'start'").run();
 db.prepare(`
   INSERT OR IGNORE INTO promo_codes (code_hash, target_telegram_username)
   VALUES (?, 'pudw_pudw')
@@ -757,10 +762,10 @@ async function handleApi(req, res, url) {
       const stake = items.reduce((sum, id) => sum + getGift(id).v, 0) + body.balanceAmount;
       if (!stake || target.v <= stake) throw httpError(400, 'Цель должна быть дороже ставки');
       const chance = stake / target.v;
-      const draw = randomBytes(6).readUIntBE(0, 6) / 2 ** 48;
+      const draw = (randomBytes(6).readUIntBE(0, 6) + 0.5) / 2 ** 48;
       const won = draw < chance;
       const sectorAngle = draw * 360;
-      const stopAngle = ((180 - sectorAngle) % 360 + 360) % 360;
+      const stopAngle = sectorAngle;
       body.itemIndexes.slice().sort((a, b) => b - a).forEach(index => inventory.splice(index, 1));
       let balance = user.balance - body.balanceAmount;
       let cashback = 0;

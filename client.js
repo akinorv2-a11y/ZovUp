@@ -69,7 +69,7 @@ const state = {
   sourceInventory:[],
   upgradeBalance:0,
   chance:0, category:'Предметы', profileMenu:false, previewing:false, upgradeRolling:false,
-  lastUpgradeResult:null, sellingIndex:null, spinChance:null, upgradeOutcome:null, wheelRotation:0,
+  lastUpgradeResult:null, sellingIndex:null, spinChance:null, upgradeOutcome:null, pointerRotation:0,
   online:0,
   bonuses:{dailyAmount:10,dailyCooldownHours:24,activityAmount:25,inviteAmount:50},
   isAdmin:false, adminAccounts:[], grantAccount:'',
@@ -303,24 +303,32 @@ function updateChance() {
 function chanceWheel() {
   updateChance();
   const ticks = Array.from({length:60},(_,index) => {
-    const long = index % 5 === 0;
-    return `<line x1="150" y1="${long?12:17}" x2="150" y2="${long?25:23}" transform="rotate(${index*6} 150 150)" class="${long?'wheel-tick major':'wheel-tick'}"/>`;
+    const long = index % 6 === 0;
+    return `<line x1="150" y1="${long?19:22}" x2="150" y2="33" transform="rotate(${index*6} 150 150)" class="${long?'wheel-tick major':'wheel-tick'}"/>`;
+  }).join('');
+  const labels = Array.from({length:11},(_,index) => {
+    const value = 100 - index * 10;
+    const angle = index === 10 ? -82 : -90 + index * 36;
+    const radians = angle * Math.PI / 180;
+    const x = 150 + Math.cos(radians) * 140;
+    const y = 150 + Math.sin(radians) * 140;
+    return `<text class="wheel-label${index%5===0?' major':''}" x="${x.toFixed(2)}" y="${y.toFixed(2)}" text-anchor="middle" dominant-baseline="central">${value}</text>`;
   }).join('');
   return `<div class="wheel-wrap">
     <div class="chance-wheel${state.upgradeRolling?' spinning':''}${state.upgradeOutcome?` ${state.upgradeOutcome}`:''}">
-      <div class="wheel-rotor" id="wheelRotor" style="transform:rotate(${state.upgradeOutcome?state.wheelRotation:0}deg)">
+      <div class="wheel-scale">
         <svg viewBox="0 0 300 300" aria-label="Шанс улучшения ${state.chance.toFixed(2)}%">
-          <circle class="wheel-track" cx="150" cy="150" r="128"/>
-          <circle class="wheel-failure" cx="150" cy="150" r="128"/>
-          <circle class="wheel-success" cx="150" cy="150" r="128" transform="rotate(-90 150 150)" pathLength="100" stroke-dasharray="${state.chance} ${100-state.chance}"/>
+          <circle class="wheel-track" cx="150" cy="150" r="116"/>
+          <circle class="wheel-failure" cx="150" cy="150" r="116"/>
+          <circle class="wheel-success" cx="150" cy="150" r="116" transform="rotate(-90 150 150)" pathLength="100" stroke-dasharray="${state.chance} ${100-state.chance}"/>
           <g>${ticks}</g>
+          <g>${labels}</g>
         </svg>
-        <div class="wheel-trail"></div>
       </div>
+      <div class="wheel-pointer" id="wheelPointer" style="transform:rotate(${state.upgradeOutcome?state.pointerRotation:0}deg)"></div>
       <div class="wheel-core">
         <div><strong>${state.chance.toFixed(1)}%</strong><span>${state.upgradeOutcome==='success'?'УСПЕХ':state.upgradeOutcome==='failure'?'НЕУДАЧА':'ШАНС'}</span><div class="wheel-gem">✦</div></div>
       </div>
-      <div class="wheel-needle"></div>
     </div>
   </div>`;
 }
@@ -489,7 +497,7 @@ async function previewUpgrade() {
     state.sourceIndexes = [];
     render();
     const prize = won ? itemById(result.prizeId) : null;
-    state.wheelRotation = await animateUpgradeWheel(result.stopAngle);
+    state.pointerRotation = await animateUpgradePointer(result.stopAngle);
     state.upgradeOutcome = won ? 'success' : 'failure';
     state.upgradeRolling = false;
     persist();
@@ -505,12 +513,12 @@ async function previewUpgrade() {
   }
 }
 
-async function animateUpgradeWheel(stopAngle) {
-  const rotor = $('#wheelRotor');
-  if (!rotor) throw new Error('Не найдена круговая шкала апгрейдера');
+async function animateUpgradePointer(stopAngle) {
+  const pointer = $('#wheelPointer');
+  if (!pointer) throw new Error('Не найдена стрелка апгрейдера');
   const total = 8 * 360 + ((stopAngle % 360) + 360) % 360;
   const turn = 360;
-  const animation = rotor.animate([
+  const animation = pointer.animate([
     {transform:'rotate(0deg)',offset:0,easing:'cubic-bezier(.42,0,1,1)'},
     {transform:`rotate(${1.4*turn}deg)`,offset:.12,easing:'linear'},
     {transform:`rotate(${6.4*turn}deg)`,offset:.48,easing:'cubic-bezier(.22,.61,.36,1)'},
@@ -518,7 +526,7 @@ async function animateUpgradeWheel(stopAngle) {
     {transform:`rotate(${total}deg)`,offset:1}
   ],{duration:6400,fill:'forwards'});
   await animation.finished;
-  rotor.style.transform=`rotate(${total}deg)`;
+  pointer.style.transform=`rotate(${total}deg)`;
   return total;
 }
 

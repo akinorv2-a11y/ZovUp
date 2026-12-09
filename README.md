@@ -37,8 +37,8 @@ admin code can only be redeemed by the verified `@pudw_pudw` Telegram account.
 
 Opening the website outside Telegram shows instructions to launch it from the
 bot. The server verifies Telegram's signed Mini App data before creating a
-session. The first launch after switching from password accounts removes the
-old accounts and sessions; case definitions are retained.
+session. Legacy password-account databases are not deleted automatically;
+an unsupported schema now stops startup with an explicit migration error.
 
 ## Run locally
 
@@ -55,8 +55,9 @@ authentication works only when the app is opened as a Telegram Mini App.
 
 ## Render
 
-The root `render.yaml` configures a free Render web service. Its SQLite
-filesystem is temporary: redeploys or restarts may erase accounts and game
-progress, and the service may sleep while idle. The free website URL is public;
-visitors do not need a GitHub account, but must open the Mini App through the
-Telegram bot.
+The root `render.yaml` configures a Render Starter web service with a 1 GB
+persistent disk mounted at `/var/data`. SQLite is stored at
+`/var/data/zovup.sqlite`, so balances, inventories, cases, gifts, and settings
+survive deploys and restarts. A persistent disk requires a paid Render plan.
+The website URL is public; visitors do not need a GitHub account, but must
+open the Mini App through the Telegram bot.
