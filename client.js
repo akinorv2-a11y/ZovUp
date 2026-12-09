@@ -49,6 +49,7 @@ const itemById = id => allItems().find(item => item.id === id);
 const targetIsEnabled = item => item && state.gifts.find(gift => gift.id === item.id)?.upgradeEnabled !== false;
 const selectedSourceItems = () => state.sourceIndexes.map(index => itemById(state.sourceInventory[index])).filter(Boolean);
 const sourceValue = () => selectedSourceItems().reduce((sum,item) => sum + item.value, 0);
+const upgradeStake = () => sourceValue() + state.upgradeBalance;
 
 const saved = (() => {
   try {
@@ -64,6 +65,7 @@ const state = {
   sourceIndexes:[],
   targetId: saved.targetId ?? null,
   sourceInventory:[],
+  upgradeBalance:0,
   chance:0, category:'Предметы', profileMenu:false, previewing:false, upgradeRolling:false,
   lastUpgradeResult:null, sellingIndex:null, spinChance:null, upgradeOutcome:null, pointerRotation:0,
   online:0,
@@ -292,8 +294,8 @@ function updateChance() {
     return;
   }
   const target = itemById(state.targetId);
-  const stake = sourceValue();
-  state.chance = !state.sourceIndexes.length || !target || target.value <= stake ? 0 : stake / target.value * 100;
+  const stake = upgradeStake();
+  state.chance = !stake || !target || target.value <= stake ? 0 : Math.min(85, stake / target.value * 88);
 }
 
 function chanceWheel() {
@@ -365,8 +367,8 @@ function upgraderPage() {
   const selectedValue = sourceValue();
   const itemCount = state.sourceIndexes.length;
   const targetValue = target ? target.value : 0;
-  const stake = selectedValue;
-  const eligible = itemCount > 0 && targetIsEnabled(target) && targetValue > stake;
+  const stake = upgradeStake();
+  const eligible = stake > 0 && targetIsEnabled(target) && targetValue > stake && state.upgradeBalance <= state.balance;
   return `<main class="main page-enter">
     <div class="page-title"><div><h1>UPGRADER</h1><p>Улучшай свои предметы</p></div><div class="balance-chip"><b>${formatBalance(state.balance)}</b></div></div>
     <div class="categories">${['Предметы','Скины','Коллекции'].map(category => `<button class="${state.category===category?'active':''}" onclick="setCategory('${category}')" ${locked?'disabled':''}>${category}</button>`).join('')}</div>
@@ -378,9 +380,12 @@ function upgraderPage() {
     <section class="control-bar${locked?' is-locked':''}">
       <div class="control-block">
         <div class="control-label">Стоимость ${itemCount || ''} предметов: <b>${formatPrice(selectedValue)}</b></div>
-        <div class="control-label">Шанс выигрыша: <b data-live-chance>${state.chance.toFixed(2)}%</b></div>
+        <label class="balance-slider-label" for="upgradeBalanceInput">Добавить звёзды с баланса <b>${formatPrice(state.upgradeBalance)}</b></label>
+        <input class="upgrade-balance-input" id="upgradeBalanceInput" type="number" min="0" max="${state.balance}" step="1" value="${state.upgradeBalance}" onchange="setUpgradeBalance(this.value)" ${locked?'disabled':''}>
+        <div class="quick-row balance-quick"><button onclick="addUpgradeBalance(10)" ${locked?'disabled':''}>+10</button><button onclick="addUpgradeBalance(100)" ${locked?'disabled':''}>+100</button><button onclick="addUpgradeBalance(1000)" ${locked?'disabled':''}>+1000</button><button onclick="addUpgradeBalance(-1)" ${locked?'disabled':''}>Всё</button><button onclick="addUpgradeBalance(0)" ${locked?'disabled':''}>Сброс</button></div>
+        <div class="control-label">Ставка: <b>${formatPrice(stake)}</b> · шанс выигрыша <b data-live-chance>${state.chance.toFixed(2)}%</b></div>
       </div>
-      <div><button class="primary preview-btn" onclick="previewUpgrade()" ${state.previewing || state.upgradeRolling || !eligible?'disabled':''}>${state.previewing?'АПГРЕЙД…':state.upgradeRolling?'ПРОКРУТКА…':'УЛУЧШИТЬ'}</button><div class="preview-caption">${eligible ? 'Стрелка должна попасть в золотой сектор' : 'Выберите до 3 предметов и цель дороже ставки'}</div></div>
+      <div><button class="primary preview-btn" onclick="previewUpgrade()" ${state.previewing || state.upgradeRolling || !eligible?'disabled':''}>${state.previewing?'АПГРЕЙД…':state.upgradeRolling?'ПРОКРУТКА…':'УЛУЧШИТЬ'}</button><div class="preview-caption">${eligible ? 'Шанс ограничен 85%. Стрелка должна попасть в зелёный сектор.' : 'Выберите предметы или добавьте звёзды и цель дороже ставки'}</div></div>
       <div class="control-block"><div class="control-label" style="text-align:right">Быстрый выбор</div><div class="quick-row"><button onclick="setMultiplier(2)">x2</button><button onclick="setMultiplier(4)">x4</button><button onclick="setMultiplier(8)">x8</button><button onclick="setChance(35)">35%</button><button onclick="setChance(55)">55%</button><button onclick="setChance(75)">75%</button><button onclick="resetUpgrade()">Сброс</button></div></div>
     </section>
     ${inventoryPanels()}
@@ -396,11 +401,11 @@ function setCategory(category) {
 }
 
 function setChance(chance) {
-  if (!state.sourceIndexes.length) { toast('Сначала выберите исходные предметы'); return; }
-  const stake = sourceValue();
+  const stake = upgradeStake();
+  if (!stake) { toast('Сначала выберите предметы или добавьте звёзды'); return; }
   const target = allItems()
     .filter(item => targetIsEnabled(item) && item.category === state.category && item.value > stake)
-    .sort((left,right) => Math.abs(stake / left.value * 100 - chance) - Math.abs(stake / right.value * 100 - chance))[0];
+    .sort((left,right) => Math.abs(Math.min(85, stake / left.value * 88) - chance) - Math.abs(Math.min(85, stake / right.value * 88) - chance))[0];
   if (!target) { toast('В этой категории нет подходящей цели'); return; }
   clearUpgradeOutcome();
   state.targetId = target.id;
@@ -410,8 +415,8 @@ function setChance(chance) {
 }
 
 function setMultiplier(multiplier) {
-  if (!state.sourceIndexes.length) { toast('Сначала выберите исходные предметы'); return; }
-  const stake = sourceValue();
+  const stake = upgradeStake();
+  if (!stake) { toast('Сначала выберите предметы или добавьте звёзды'); return; }
   const target = allItems().filter(item => targetIsEnabled(item) && item.category===state.category && item.value > stake && item.value >= stake * multiplier).sort((a,b)=>a.value-b.value)[0];
   if (!target) { toast('Для этого множителя нет подходящей цели'); return; }
   clearUpgradeOutcome();
@@ -421,10 +426,31 @@ function setMultiplier(multiplier) {
   toast(`Подобрана цель ×${multiplier}: ${target.name}`);
 }
 
+function setUpgradeBalance(value) {
+  const amount = Math.floor(Number(value));
+  if (!Number.isSafeInteger(amount) || amount < 0 || amount > state.balance) {
+    toast('Введите сумму в пределах доступного баланса');
+    render();
+    return;
+  }
+  clearUpgradeOutcome();
+  state.upgradeBalance = amount;
+  if (itemById(state.targetId)?.value <= upgradeStake()) state.targetId = null;
+  persist();
+  render();
+}
+
+function addUpgradeBalance(amount) {
+  if (state.previewing || state.upgradeRolling) return;
+  const next = amount < 0 ? state.balance : amount === 0 ? 0 : Math.min(state.balance, state.upgradeBalance + amount);
+  setUpgradeBalance(next);
+}
+
 function resetUpgrade() {
   clearUpgradeOutcome();
   state.sourceIndexes = [];
   state.targetId = null;
+  state.upgradeBalance = 0;
   state.chance = 0;
   persist();
   render();
@@ -433,13 +459,13 @@ function resetUpgrade() {
 
 async function previewUpgrade() {
   if (state.previewing || state.upgradeRolling) return;
-  if (!state.sourceIndexes.length) { toast('Выберите хотя бы один исходный предмет'); return; }
+  if (!state.sourceIndexes.length && !state.upgradeBalance) { toast('Выберите предметы или добавьте звёзды'); return; }
   if (!state.targetId) { toast('Выберите целевой предмет'); return; }
   if (!state.apiReady) { toast('Откройте приложение через Telegram'); return; }
   const target = itemById(state.targetId);
   if (!target || state.sourceIndexes.some(index=>!itemById(state.sourceInventory[index]))) { toast('Исходный предмет больше не находится в инвентаре'); return; }
   if (!targetIsEnabled(target)) { toast('Этот подарок сейчас выключен в апгрейдере'); return; }
-  if (target.value <= sourceValue()) { toast('Цель должна быть дороже исходных предметов'); return; }
+  if (target.value <= upgradeStake()) { toast('Цель должна быть дороже ставки'); return; }
   clearUpgradeOutcome();
   state.profileMenu = false;
   state.previewing = true;
@@ -448,6 +474,7 @@ async function previewUpgrade() {
     const result = await api('/api/upgrades', {
       itemIndexes:[...state.sourceIndexes],
       targetId:target.id,
+      balanceAmount:state.upgradeBalance,
     });
     applyServerState(result);
     const won = result.won;
@@ -458,6 +485,7 @@ async function previewUpgrade() {
     state.chance = state.spinChance;
     state.upgradeOutcome = null;
     state.sourceIndexes = [];
+    state.upgradeBalance = 0;
     render();
     const prize = won ? itemById(result.prizeId) : null;
     state.pointerRotation = await animateUpgradePointer(result.stopAngle);
@@ -465,7 +493,7 @@ async function previewUpgrade() {
     state.upgradeRolling = false;
     persist();
     render();
-    showResultModal(won,won ? prize : target);
+    showResultModal(won,won ? prize : target,result);
   } catch (error) {
     state.previewing = false;
     state.upgradeRolling = false;
@@ -479,36 +507,65 @@ async function previewUpgrade() {
 async function animateUpgradePointer(stopAngle) {
   const pointer = $('#wheelPointer');
   if (!pointer) throw new Error('Не найдена стрелка апгрейдера');
-  const total = 8 * 360 + ((stopAngle % 360) + 360) % 360;
-  const turn = 360;
-  const animation = pointer.animate([
-    {transform:'rotate(0deg)',offset:0,easing:'cubic-bezier(.42,0,1,1)'},
-    {transform:`rotate(${1.4*turn}deg)`,offset:.12,easing:'linear'},
-    {transform:`rotate(${6.4*turn}deg)`,offset:.48,easing:'cubic-bezier(.22,.61,.36,1)'},
-    {transform:`rotate(${7.6*turn}deg)`,offset:.70,easing:'cubic-bezier(.16,1,.3,1)'},
-    {transform:`rotate(${total}deg)`,offset:1}
-  ],{duration:6400,fill:'forwards'});
-  await animation.finished;
-  pointer.style.transform=`rotate(${total}deg)`;
+  const total = 6 * 360 + ((stopAngle % 360) + 360) % 360;
+  void pointer.offsetWidth;
+  await new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      pointer.removeEventListener('transitionend',finish);
+      resolve();
+    };
+    const timer = setTimeout(finish,4200);
+    pointer.addEventListener('transitionend',finish);
+    pointer.style.transform = `rotate(${total}deg)`;
+  });
   return total;
 }
 
-function showResultModal(won,item) {
+function showResultModal(won,item,result) {
   const gift = item && state.gifts.find(candidate=>candidate.id===item.id);
-  const visual = won ? giftVisual(gift || item,100) : '◈';
+  const prizeIndex = won ? state.sourceInventory.lastIndexOf(item.id) : -1;
+  const burned = (result.itemIds || []).map(id => {
+    const burnedItem = itemById(id);
+    return burnedItem ? `<div class="burned-item">${giftVisual(state.gifts.find(candidate=>candidate.id===id) || burnedItem,56)}<small>${escapeHtml(burnedItem.name)}</small></div>` : '';
+  }).join('');
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
-  backdrop.innerHTML = `<div class="modal" style="width:min(430px,100%)">
-    <div class="modal-head"><h2>${won?'Улучшение успешно':'Предмет не улучшен'}</h2><button class="modal-close" onclick="closeModal()">×</button></div>
-    <div style="padding:28px;text-align:center">
-      <div class="result-gift-visual">${visual}</div>
-      <h3 style="margin:8px 0 4px">${won?escapeHtml(item.name):'Попробуйте улучшить другой предмет'}</h3>
-      <p class="${won?'win':'lose'}" style="font-weight:800">${won?'Предмет получен':'Предмет не улучшен'}</p>
-      <button class="primary" onclick="closeModal()">Понятно</button>
+  backdrop.innerHTML = won ? `<div class="modal result-modal">
+    <div class="modal-head"><h2>Апгрейд удался!</h2></div>
+    <div class="result-content"><div class="result-gift-visual">${giftVisual(gift || item,100)}</div>
+      <h3>${escapeHtml(item.name)}</h3><p class="win">Предмет получен</p>
+      <div class="result-actions"><button class="primary" onclick="closeModal();render()">Забрать</button><button class="sell-action" onclick="sellUpgradePrize(${prizeIndex},this)" ${prizeIndex<0?'disabled':''}>Продать за ${formatPrice(item.value)}</button></div>
+    </div>
+  </div>` : `<div class="modal result-modal loss-modal">
+    <div class="modal-head"><h2>Не повезло</h2></div>
+    <div class="result-content"><div class="burn-items">${burned || '<span class="mu">Сгорели звёзды</span>'}</div>
+      <p class="lose">Сгорело на ${formatPrice(result.stake)}</p>
+      ${result.cashback ? `<div class="cashback-result">Кешбек 2%: +${formatPrice(result.cashback)}</div>` : ''}
+      <button class="primary" onclick="closeModal();render()">Понятно</button>
     </div>
   </div>`;
   document.body.appendChild(backdrop);
   backdrop.onclick = event => { if(event.target === backdrop) closeModal(); };
+}
+
+async function sellUpgradePrize(index,button) {
+  if (!Number.isInteger(index) || index < 0 || state.sellingIndex !== null) return;
+  if (button) button.disabled = true;
+  state.sellingIndex = index;
+  try {
+    const item = itemById(state.sourceInventory[index]);
+    if (!item) throw new Error('Подарок не найден в инвентаре');
+    applyServerState(await api('/api/items/sell',{index}));
+    state.sellingIndex = null;
+    closeModal();
+    render();
+    toast(`Продано за ${formatPrice(item.value)}`);
+  } catch (error) {
+    state.sellingIndex = null;
+    if (button) button.disabled = false;
+    toast(error.message);
+  }
 }
 
 function inventoryPanels() {
@@ -522,7 +579,7 @@ function inventoryPanels() {
     <article class="inventory-panel">
       <div class="inventory-head"><h2>Выберите цель</h2><span>${allItems().length} предметов</span></div>
       <div class="tools three"><input class="search" id="targetSearch" placeholder="Поиск цели" oninput="filterTargets()"><select class="filter" id="targetRarity" onchange="filterTargets()"><option value="">Редкость</option>${Object.keys(RARITY_COLORS).map(rarity=>`<option>${rarity}</option>`).join('')}</select><select class="filter" id="targetSort" onchange="filterTargets()"><option value="default">По стоимости</option><option value="asc">По возрастанию</option><option value="desc">По убыванию</option></select></div>
-      <div class="inventory-grid" id="targetGrid">${allItems().filter(item => targetIsEnabled(item) && item.category===state.category && item.value > sourceValue()).slice(0,16).map(item => itemCard(item,{selected:item.id===state.targetId,click:`selectTarget('${item.id}')`})).join('') || `<div class="empty-state">Нет целей в этой категории дороже ставки</div>`}</div>
+      <div class="inventory-grid" id="targetGrid">${allItems().filter(item => targetIsEnabled(item) && item.category===state.category && item.value > upgradeStake()).slice(0,16).map(item => itemCard(item,{selected:item.id===state.targetId,click:`selectTarget('${item.id}')`})).join('') || `<div class="empty-state">Нет целей в этой категории дороже ставки</div>`}</div>
     </article>
   </section>`;
 }
@@ -536,7 +593,7 @@ function toggleSourceIndex(index) {
     if (state.sourceIndexes.length >= 3) { toast('Можно выбрать не более трёх предметов'); return; }
     state.sourceIndexes.push(index);
   }
-  if (itemById(state.targetId)?.value <= sourceValue()) state.targetId = null;
+  if (itemById(state.targetId)?.value <= upgradeStake()) state.targetId = null;
   persist();
   render();
 }
@@ -544,7 +601,7 @@ function toggleSourceIndex(index) {
 function removeSourceIndex(index) {
   clearUpgradeOutcome();
   state.sourceIndexes = state.sourceIndexes.filter(selected=>selected!==index);
-  if (itemById(state.targetId)?.value <= sourceValue()) state.targetId = null;
+  if (itemById(state.targetId)?.value <= upgradeStake()) state.targetId = null;
   persist();
   render();
 }
@@ -552,7 +609,7 @@ function removeSourceIndex(index) {
 function selectTarget(id) {
   const item = itemById(id);
   if (!targetIsEnabled(item)) { toast('Этот подарок сейчас выключен в апгрейдере'); return; }
-  if (state.sourceIndexes.length && item && item.value <= sourceValue()) {
+  if (upgradeStake() && item && item.value <= upgradeStake()) {
     toast('Цель должна быть дороже общей ставки');
     return;
   }
@@ -577,7 +634,7 @@ function filterTargets() {
   const query = ($('#targetSearch')?.value || '').toLowerCase();
   const rarity = $('#targetRarity')?.value || '';
   const sort = $('#targetSort')?.value;
-  const minimumValue = sourceValue();
+  const minimumValue = upgradeStake();
   let items = allItems().filter(item => targetIsEnabled(item) && item.category===state.category && item.value > minimumValue && item.name.toLowerCase().includes(query) && (!rarity || item.rarity === rarity));
   if (sort === 'asc') items.sort((a,b)=>a.value-b.value);
   if (sort === 'desc') items.sort((a,b)=>b.value-a.value);
@@ -597,7 +654,7 @@ function openSelector(kind) {
     </div>
     <div class="modal-grid" id="modalGrid">${isSource
       ? state.sourceInventory.map((id,index)=>({item:itemById(id),index})).filter(entry=>entry.item).map(({item,index})=>inventoryInstanceCard(item,index,{selected:state.sourceIndexes.includes(index)})).join('')
-      : allItems().filter(item=>targetIsEnabled(item)&&item.category===state.category&&item.value > sourceValue()).map(item => itemCard(item,{selected:item.id===state.targetId,click:`selectFromModal('${kind}','${item.id}')`})).join('')}</div>
+      : allItems().filter(item=>targetIsEnabled(item)&&item.category===state.category&&item.value > upgradeStake()).map(item => itemCard(item,{selected:item.id===state.targetId,click:`selectFromModal('${kind}','${item.id}')`})).join('')}</div>
   </div>`;
   document.body.appendChild(backdrop);
   backdrop.onclick = event => { if(event.target === backdrop) closeModal(); };
@@ -609,7 +666,7 @@ function filterModal(kind) {
   const query = ($('#modalSearch')?.value || '').toLowerCase();
   const rarity = $('#modalRarity')?.value || '';
   const sort = $('#modalSort')?.value;
-  const minimumValue = sourceValue();
+  const minimumValue = upgradeStake();
   if (isSource) {
     let entries = state.sourceInventory.map((id,index)=>({item:itemById(id),index})).filter(entry=>entry.item?.name.toLowerCase().includes(query) && (!rarity || entry.item.rarity===rarity));
     if(sort==='asc') entries.sort((a,b)=>a.item.value-b.item.value);
@@ -627,7 +684,7 @@ function selectFromModal(kind,id) {
   if (kind === 'source') return;
   const target = itemById(id);
   if (!targetIsEnabled(target)) { toast('Этот подарок сейчас выключен в апгрейдере'); return; }
-  if (target?.value <= sourceValue()) {
+  if (upgradeStake() && target?.value <= upgradeStake()) {
     toast('Цель должна быть дороже общей ставки');
     return;
   }
@@ -667,6 +724,7 @@ function upgradeInventoryItem(index) {
   if (!state.sourceInventory[index]) { toast('Предмет уже отсутствует в инвентаре'); return; }
   state.sourceIndexes = [index];
   state.targetId = null;
+  state.upgradeBalance = 0;
   state.view = 'upgrader';
   render();
   window.scrollTo({top:0,behavior:'smooth'});
@@ -996,8 +1054,11 @@ window.toggleProfileMenu = toggleProfileMenu;
 window.setCategory = setCategory;
 window.setChance = setChance;
 window.setMultiplier = setMultiplier;
+window.setUpgradeBalance = setUpgradeBalance;
+window.addUpgradeBalance = addUpgradeBalance;
 window.resetUpgrade = resetUpgrade;
 window.previewUpgrade = previewUpgrade;
+window.sellUpgradePrize = sellUpgradePrize;
 window.toggleSourceIndex = toggleSourceIndex;
 window.removeSourceIndex = removeSourceIndex;
 window.selectTarget = selectTarget;

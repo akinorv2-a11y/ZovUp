@@ -744,8 +744,9 @@ async function handleApi(req, res, url) {
       || new Set(body.itemIndexes).size !== body.itemIndexes.length) {
       throw httpError(400, 'Выберите не более трёх разных предметов');
     }
-    if (body.balanceAmount !== undefined && body.balanceAmount !== 0) {
-      throw httpError(400, 'Апгрейд выполняется только за предметы');
+    const balanceAmount = body.balanceAmount ?? 0;
+    if (!Number.isSafeInteger(balanceAmount) || balanceAmount < 0) {
+      throw httpError(400, 'Некорректное количество звёзд');
     }
     const target = getGift(body.targetId);
     if (target.upgradeEnabled === false) {
@@ -754,19 +755,20 @@ async function handleApi(req, res, url) {
     const result = transaction(() => {
       const user = currentUser(session);
       const inventory = JSON.parse(user.inventory);
+      if (balanceAmount > user.balance) throw httpError(400, 'Не хватает звёзд');
       if (body.itemIndexes.some(index => index < 0 || index >= inventory.length)) {
         throw httpError(400, 'Предмет уже отсутствует в инвентаре');
       }
       const items = body.itemIndexes.map(index => inventory[index]);
-      const stake = items.reduce((sum, id) => sum + getGift(id).v, 0);
+      const stake = items.reduce((sum, id) => sum + getGift(id).v, balanceAmount);
       if (!stake || target.v <= stake) throw httpError(400, 'Цель должна быть дороже ставки');
-      const chance = stake / target.v;
+      const chance = Math.min(0.85, stake / target.v * 0.88);
       const draw = (randomBytes(6).readUIntBE(0, 6) + 0.5) / 2 ** 48;
       const won = draw < chance;
       const sectorAngle = draw * 360;
       const stopAngle = sectorAngle;
       body.itemIndexes.slice().sort((a, b) => b - a).forEach(index => inventory.splice(index, 1));
-      let balance = user.balance;
+      let balance = user.balance - balanceAmount;
       let cashback = 0;
       if (won) {
         inventory.push(target.id);
