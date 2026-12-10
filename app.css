@@ -1471,6 +1471,105 @@ body.result-open { overflow: hidden; }
 .admin-collection-card img { width: 72px; height: 72px; object-fit: contain; }
 .admin-collection-card span { font-size: 13px; font-weight: 800; }
 .admin-collection-card small { color: #8d94b8; font-size: 11px; }
+.admin-collection-card { cursor: pointer; }
+.admin-collection-card a { color: #f5c542; font-size: 11px; font-weight: 800; text-decoration: none; }
+.admin-viewer-panel {
+  background: #161a33;
+  border: 1px solid rgba(255,255,255,.06);
+  border-radius: 18px;
+  padding: 16px;
+  margin-top: 16px;
+}
+.admin-viewer-panel h3 { margin: 0 0 6px; font-size: 18px; }
+.admin-viewer-hint { color: #8d94b8; font-size: 13px; margin: 0 0 12px; }
+.admin-viewer-hint a { color: #f5c542; font-weight: 800; }
+.admin-model-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(122px, 1fr)); gap: 10px; }
+.admin-model-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 8px;
+  background: #1b2040;
+  border: 1px solid rgba(255,255,255,.06);
+  border-radius: 14px;
+  color: #fff;
+  cursor: pointer;
+  font: inherit;
+  transition: transform 180ms ease, border-color 180ms ease;
+}
+.admin-model-card:hover { transform: translateY(-3px); border-color: #f5c542; }
+.admin-model-card img { width: 84px; height: 84px; object-fit: contain; animation: adminGiftFloat 2.5s ease-in-out infinite; }
+.admin-model-fallback { font-size: 44px; animation: adminGiftFloat 2.5s ease-in-out infinite; }
+@keyframes adminGiftFloat { 0%, 100% { transform: translateY(-4px); } 50% { transform: translateY(4px); } }
+.admin-pattern-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(172px, 1fr)); gap: 12px; }
+.admin-pattern-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: #1b2040;
+  border: 1px solid rgba(255,255,255,.06);
+  border-radius: 16px;
+  padding: 14px;
+  text-align: center;
+}
+.admin-pattern-visual { height: 96px; display: grid; place-items: center; }
+.admin-pattern-visual img { max-width: 100%; max-height: 96px; object-fit: contain; animation: adminGiftFloat 2.5s ease-in-out infinite; }
+.admin-pattern-card b { color: #fff; }
+.admin-pattern-card small { color: #8d94b8; }
+.admin-pattern-price { color: #8d94b8; font-size: 11px; font-weight: 700; display: flex; flex-direction: column; gap: 4px; text-align: left; }
+.admin-pattern-price input {
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid rgba(255,255,255,.08);
+  background: #0b0e1a;
+  color: #fff;
+  padding: 0 10px;
+  font: inherit;
+}
+.admin-add-to-case-btn {
+  margin-top: auto;
+  min-height: 42px;
+  border: 0;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #5b6cff, #3d7bff);
+  color: #fff;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 0 18px rgba(91,108,255,.35);
+}
+.admin-case-choices { display: grid; grid-template-columns: repeat(auto-fill, minmax(184px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.admin-case-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  background: #1b2040;
+  border: 1px solid rgba(255,255,255,.06);
+  border-radius: 14px;
+  color: #fff;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.admin-case-choice:hover { border-color: #f5c542; }
+.admin-case-choice small { display: block; color: #f5c542; font-weight: 800; }
+.admin-new-case-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; align-items: end; border-top: 1px solid rgba(255,255,255,.06); padding-top: 14px; }
+.admin-new-case-form h4 { grid-column: 1 / -1; margin: 0; }
+.admin-new-case-form input {
+  height: 42px;
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,.08);
+  background: #0b0e1a;
+  color: #fff;
+  padding: 0 12px;
+  font: inherit;
+  width: 100%;
+  min-width: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .admin-model-card img, .admin-model-fallback, .admin-pattern-visual img { animation: none; }
+}
 .result-modal { width:min(430px,100%); }
 .inventory-preview-modal { width:min(440px,100%); overflow:auto; }
 .inventory-preview-content { display:grid; gap:8px; padding:20px 24px 24px; text-align:center; }

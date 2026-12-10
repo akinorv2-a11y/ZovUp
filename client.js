@@ -1494,21 +1494,17 @@ function adminGiftCatalogHtml() {
   const customTitle = custom.length ? 'Кастомные подарки в приложении' : 'Подарки в приложении';
   const collectionCards = ADMIN_GIFT_COLLECTIONS.map(([slug, name]) => {
     const alias = slug === 'snoopdogg' ? ' snoop dogg' : slug === 'plushpepe' ? ' plush pepe pepe frog' : '';
-    return `<a class="admin-collection-card" href="https://fragment.com/gifts/${slug}" target="_blank" rel="noopener noreferrer" data-search="${slug} ${name.toLowerCase()}${alias}"><img loading="lazy" src="https://fragment.com/file/gifts/${slug}/thumb.webp" alt="${escapeHtml(name)}"><span>${escapeHtml(name)}</span><small>${slug}</small></a>`;
+    return `<article class="admin-collection-card" data-search="${slug} ${name.toLowerCase()}${alias}" onclick="openAdminCollection('${slug}','${escapeHtml(name).replace(/'/g, "\\'")}')"><img loading="lazy" src="https://fragment.com/file/gifts/${slug}/thumb.webp" alt="${escapeHtml(name)}"><span>${escapeHtml(name)}</span><small>${slug}</small><a href="https://fragment.com/gifts/${slug}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Fragment ↗</a></article>`;
   }).join('');
-  const modelChip = (label, collection) => `<a class="admin-model-chip" href="https://fragment.com/gifts/${collection}" target="_blank" rel="noopener noreferrer" data-search="${collection} ${label.toLowerCase()} model">${escapeHtml(label)}</a>`;
   return `<section class="admin-gift-catalog">
-    <div class="admin-gift-catalog-head"><h2>Каталог кастомных подарков</h2><p>Все коллекции, модели и узоры Telegram-подарков. Клик по коллекции открывает её страницу на Fragment — там полный список моделей, узоров и фонов с картинками.</p></div>
+    <div class="admin-gift-catalog-head"><h2>Каталог кастомных подарков</h2><p>Нажмите на коллекцию — откроются её модели, затем узоры каждой модели: цена, анимация и кнопка «Добавить в кейс».</p></div>
     <input class="admin-gift-search" type="search" placeholder="Поиск: snoop, pepe, iconic dude, spectrum…" oninput="filterAdminGiftCatalog(this.value)">
     <div class="admin-gift-count" id="adminGiftCount"></div>
     <h3>${customTitle} (${customSource.length})</h3>
     <div class="admin-gift-grid">${customCards || '<p class="admin-gift-empty">Подарки не найдены</p>'}</div>
-    <h3>Модели Snoop Dogg (50)</h3>
-    <div class="admin-model-chips">${ADMIN_SNOOP_MODELS.map(model => modelChip(model, 'snoopdogg')).join('')}</div>
-    <h3>Модели Plush Pepe (50)</h3>
-    <div class="admin-model-chips">${ADMIN_PEPE_MODELS.map(model => modelChip(model, 'plushpepe')).join('')}</div>
     <h3>Все коллекции Fragment (125)</h3>
     <div class="admin-collection-grid">${collectionCards}</div>
+    <div id="adminCollectionViewer"></div>
   </section>`;
 }
 
@@ -1536,6 +1532,129 @@ adminPage = function() {
   const section = adminGiftCatalogHtml();
   return html.includes('</main>') ? html.replace(/<\/main>\s*$/, `${section}</main>`) : html + section;
 };
+
+function __adminJsString(value) {
+  return `'${String(value ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+}
+
+function __parseFragmentAttrs(html, kind) {
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const found = new Map();
+    doc.querySelectorAll(`img[src*="/${kind}."]`).forEach(img => {
+      const box = img.closest('a') || img.parentElement;
+      const lines = (box?.textContent || '').split('\n').map(text => text.trim()).filter(Boolean);
+      const name = lines.find(text => text && text !== 'Select All' && !/^\d{1,3}(,\d{3})*$/.test(text));
+      const rawSrc = img.getAttribute('src') || '';
+      const absoluteSrc = rawSrc.startsWith('http') ? rawSrc : `https://fragment.com${rawSrc.startsWith('/') ? '' : '/'}${rawSrc}`;
+      if (name && !found.has(name)) found.set(name, absoluteSrc);
+    });
+    return [...found.entries()].map(([name, src]) => ({name, src}));
+  } catch { return []; }
+}
+
+async function openAdminCollection(slug, name) {
+  const viewer = $('#adminCollectionViewer');
+  if (!viewer) return;
+  window.__adminViewerState = {slug, name, model: null, modelSrc: ''};
+  viewer.innerHTML = `<div class="admin-viewer-panel"><h3>${escapeHtml(name)}</h3><p class="admin-viewer-hint">Загружаю модели с Fragment…</p></div>`;
+  viewer.scrollIntoView({behavior: 'smooth', block: 'start'});
+  let models = [];
+  let patterns = [];
+  let backdrops = [];
+  const cache = window.__adminCollectionCache;
+  if (cache && cache.slug === slug) {
+    models = cache.models;
+    patterns = cache.patterns;
+    backdrops = cache.backdrops;
+  } else {
+    try {
+      const response = await fetch(`https://fragment.com/gifts/${slug}`);
+      if (!response.ok) throw new Error('bad response');
+      const html = await response.text();
+      models = __parseFragmentAttrs(html, 'model');
+      patterns = __parseFragmentAttrs(html, 'pattern');
+      backdrops = __parseFragmentAttrs(html, 'backdrop');
+    } catch {}
+    if (!models.length && slug === 'snoopdogg') models = ADMIN_SNOOP_MODELS.map(modelName => ({name: modelName, src: ''}));
+    if (!models.length && slug === 'plushpepe') models = ADMIN_PEPE_MODELS.map(modelName => ({name: modelName, src: ''}));
+    window.__adminCollectionCache = {slug, models, patterns, backdrops};
+  }
+  if (!models.length) {
+    viewer.innerHTML = `<div class="admin-viewer-panel"><h3>${escapeHtml(name)}</h3><p class="admin-viewer-hint">Не удалось загрузить модели с Fragment (сеть/CORS). Откройте коллекцию напрямую: <a href="https://fragment.com/gifts/${slug}" target="_blank" rel="noopener noreferrer">Fragment ↗</a></p></div>`;
+    return;
+  }
+  viewer.innerHTML = `<div class="admin-viewer-panel"><h3>${escapeHtml(name)} — модели (${models.length})</h3><p class="admin-viewer-hint">Нажмите на модель, чтобы увидеть её узоры.</p><div class="admin-model-grid">${models.map(model => `<button type="button" class="admin-model-card" onclick="openAdminModel('${slug}',${__adminJsString(model.name)},${__adminJsString(model.src || '')})">${model.src ? `<img loading="lazy" src="${escapeHtml(model.src)}" alt="${escapeHtml(model.name)}">` : '<span class="admin-model-fallback">🎁</span>'}<span>${escapeHtml(model.name)}</span></button>`).join('')}</div><div id="adminModelViewer"></div></div>`;
+}
+
+function openAdminModel(slug, model, modelSrc) {
+  const box = $('#adminModelViewer');
+  if (!box) return;
+  const cache = window.__adminCollectionCache && window.__adminCollectionCache.slug === slug ? window.__adminCollectionCache : {patterns: [], backdrops: []};
+  const usePatterns = Array.isArray(cache.patterns) && cache.patterns.length;
+  const patterns = usePatterns ? cache.patterns : (cache.backdrops || []);
+  window.__adminViewerState = {...(window.__adminViewerState || {}), slug, model, modelSrc: modelSrc || ''};
+  if (!patterns.length) {
+    box.innerHTML = `<div class="admin-viewer-panel"><h3>${escapeHtml(model)}</h3><p class="admin-viewer-hint">Узоры этой коллекции не загрузились автоматически. Откройте её на Fragment: <a href="https://fragment.com/gifts/${slug}" target="_blank" rel="noopener noreferrer">Fragment ↗</a></p></div>`;
+    box.scrollIntoView({behavior: 'smooth', block: 'start'});
+    return;
+  }
+  box.innerHTML = `<div class="admin-viewer-panel admin-patterns-panel"><h3>${escapeHtml(model)} — ${usePatterns ? 'узоры' : 'фоны'} (${patterns.length})</h3><div class="admin-pattern-grid">${patterns.map((pattern, index) => {
+    const priceId = `adminPatternPrice-${index}`;
+    const preview = pattern.src ? `<img loading="lazy" src="${escapeHtml(pattern.src)}" alt="${escapeHtml(pattern.name)}">` : (modelSrc ? `<img loading="lazy" src="${escapeHtml(modelSrc)}" alt="${escapeHtml(model)}">` : '<span class="admin-model-fallback">🎁</span>');
+    return `<article class="admin-pattern-card"><div class="admin-pattern-visual">${preview}</div><b>${escapeHtml(pattern.name)}</b><small>Модель: ${escapeHtml(model)}</small><label class="admin-pattern-price">Самая низкая цена на рынке<input id="${priceId}" type="number" min="0" step="0.01" placeholder="$0.00"></label><button type="button" class="admin-add-to-case-btn" onclick="selectAdminPattern('${slug}',${__adminJsString(model)},${__adminJsString(modelSrc || '')},${__adminJsString(pattern.name)},'${priceId}')">Добавить в кейс</button></article>`;
+  }).join('')}</div><div id="adminCasePicker"></div></div>`;
+  box.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+
+function __adminPriceToStars(price) {
+  return state.currency === 'usd' ? Math.round(Number(price || 0) * 100) : Math.round(Number(price || 0));
+}
+
+function selectAdminPattern(slug, model, modelSrc, pattern, priceId) {
+  const price = Number(document.getElementById(priceId)?.value || 0);
+  window.__adminSelectedPattern = {slug, model, modelSrc, pattern, price};
+  const picker = $('#adminCasePicker');
+  if (!picker) return;
+  const cases = Array.isArray(state.cases) ? state.cases : [];
+  const caseButtons = cases.map(box => `<button type="button" class="admin-case-choice" onclick="addAdminSelectedToCase(${__adminJsString(box.id)})">${typeof caseArtwork === 'function' ? caseArtwork(box, 44) : '🎁'}<span><b>${escapeHtml(box.name || box.id)}</b><small>${formatPrice(box.price ?? box.value ?? 0)}</small></span></button>`).join('');
+  picker.innerHTML = `<div class="admin-viewer-panel admin-case-picker"><h3>Выберите кейс</h3><p class="admin-viewer-hint">${escapeHtml(model)} · ${escapeHtml(pattern)}${price ? ` · цена: ${formatPrice(__adminPriceToStars(price))}` : ''}</p><div class="admin-case-choices">${caseButtons || '<p class="admin-viewer-hint">Кейсов пока нет — создайте новый ниже.</p>'}</div><div class="admin-new-case-form"><h4>Новый кейс</h4><input id="adminNewCaseName" type="text" placeholder="Название кейса"><input id="adminNewCaseAvatar" type="text" maxlength="8" placeholder="Ава (эмодзи)"><input id="adminNewCasePrice" type="number" min="0" step="1" placeholder="Цена кейса (звёзды)"><button type="button" class="admin-add-to-case-btn" onclick="createAdminCaseAndAdd()">Создать и добавить</button></div></div>`;
+  picker.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+
+function addAdminSelectedToCase(caseId) {
+  const selected = window.__adminSelectedPattern;
+  const box = (Array.isArray(state.cases) ? state.cases : []).find(item => item.id === caseId);
+  if (!selected || !box) { toast('Сначала выберите узор и кейс'); return; }
+  const slugify = text => String(text || '').toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '-').replace(/^-+|-+$/g, '');
+  const giftId = `${selected.slug}-${slugify(selected.model)}-${slugify(selected.pattern)}`;
+  const stars = __adminPriceToStars(selected.price);
+  const gift = {id: giftId, name: selected.model, model: selected.model, pattern: selected.pattern, collection: selected.slug, value: stars, price: stars, custom: true, rarity: 'Обычный'};
+  if (Array.isArray(state.gifts) && !state.gifts.some(item => item.id === giftId)) state.gifts.push(gift);
+  const field = ['gifts', 'items', 'giftIds', 'pool', 'contents'].find(name => Array.isArray(box[name]));
+  if (field) { if (!box[field].includes(giftId)) box[field].push(giftId); }
+  else box.gifts = [giftId];
+  persist();
+  toast(`«${selected.model} · ${selected.pattern}» добавлен в кейс «${box.name || box.id}»`);
+  const viewerState = window.__adminViewerState;
+  render();
+  if (viewerState?.slug) {
+    openAdminCollection(viewerState.slug, viewerState.name || viewerState.slug).then(() => {
+      if (viewerState.model) openAdminModel(viewerState.slug, viewerState.model, viewerState.modelSrc || '');
+    });
+  }
+}
+
+function createAdminCaseAndAdd() {
+  const name = $('#adminNewCaseName')?.value.trim();
+  if (!name) { toast('Введите название кейса'); return; }
+  const avatar = ($('#adminNewCaseAvatar')?.value || '').trim() || '🎁';
+  const price = Math.round(Number($('#adminNewCasePrice')?.value || 0));
+  const box = {id: `case-${Date.now()}`, name, price, value: price, em: avatar, emoji: avatar, gifts: []};
+  if (!Array.isArray(state.cases)) state.cases = [];
+  state.cases.push(box);
+  addAdminSelectedToCase(box.id);
+}
 
 function openSelector(kind) {
   const isSource = kind === 'source';
