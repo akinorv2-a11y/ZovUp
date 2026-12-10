@@ -478,8 +478,7 @@ function upgraderWheel() {
           <circle cx="200" cy="200" r="128" fill="url(#wheelInnerGrad)" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
           <path class="wheel-success" d="${arcWidth ? wheelArcPath(arcWidth) : ''}" data-arc-width="${arcWidth}" fill="none" stroke="url(#wheelArcGold)" stroke-width="18" stroke-linecap="round" filter="url(#wheelArcGlow)"/>
           <g class="wheel-pointer" id="wheelPointer" style="transform:rotate(${state.pointerRotation||0}deg)">
-            <path class="wheel-tail" d="M 103.58 85.09 A 150 150 0 0 1 200 50" fill="none" stroke="url(#wheelTailArcGrad)" stroke-width="18" stroke-linecap="round"/>
-            <path d="M200 36 L190 58 L210 58 Z" fill="#ffc21a" stroke="#ffb800" stroke-width="1.5" stroke-linejoin="round"/>
+            <path d="M200 36 L190 58 L210 58 Z" fill="#ffffff" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/>
           </g>
           <text class="wheel-number${chance<=0?' is-zero':''}" id="wheelChance" x="200" y="196" text-anchor="middle" dominant-baseline="central" font-size="${parts.size}">${parts.number}<tspan class="wheel-percent" font-size="28">${thinSpace}%</tspan></text>
           <text class="wheel-caption${chance<=0?' is-zero':''}" x="201.5" y="236" text-anchor="middle">${escapeHtml(label)}</text>
