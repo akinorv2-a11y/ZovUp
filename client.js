@@ -37,6 +37,36 @@ const UPGRADE_WHEEL_CONFIG = Object.freeze({
     glow:'rgba(245,197,66,.72)',
   },
 });
+const MAX_CHANCE = 80;
+function upgradeHouseEdge() {
+  return useUpgrader().config?.houseEdge ?? 0.05;
+}
+function upgradeRawChance(stake, targetValue) {
+  if (!stake || !targetValue || targetValue <= stake) return 0;
+  return stake / targetValue * 100 * (1 - upgradeHouseEdge());
+}
+function upgradeMaxBalanceBet() {
+  const target = itemById(state.targetId);
+  if (!target) return 0;
+  const itemsSum = selectedSourceEntries().reduce((sum, entry) => sum + entry.item.value, 0);
+  const capByChance = (MAX_CHANCE / 100) * target.value / (1 - upgradeHouseEdge()) - itemsSum;
+  return Math.max(0, Math.min(state.balance, Math.floor(capByChance)));
+}
+function clampBalanceBetToMax() {
+  const maxBet = upgradeMaxBalanceBet();
+  if (state.upgradeBalance > maxBet) {
+    state.upgradeBalance = maxBet;
+    return true;
+  }
+  return false;
+}
+function setBalanceBetPercent(percent) {
+  if (useUpgrader().locked) return;
+  if (!itemById(state.targetId)) { toast('Сначала выберите цель'); return; }
+  const maxBet = upgradeMaxBalanceBet();
+  const amount = percent === 'max' ? maxBet : percent === 'reset' ? 0 : Math.floor(maxBet * percent / 100);
+  setUpgradeBalance(amount, true, true);
+}
 function withoutGiftSerial(name) {
   const original = String(name).trim();
   return original.replace(/\s*(?:#|№|no\.?|nº)\s*\d+(?:\s*\/\s*\d+)?\s*$/iu, '').trim() || original;
@@ -403,7 +433,7 @@ function updateChance() {
 function upgraderWheel() {
   updateChance();
   const chance = state.chance || 0;
-  const arcWidth = chance > 0 ? Math.max(3, Math.min(chance, 95) * 3.6) : 0;
+  const arcWidth = chance > 0 ? Math.max(3, Math.min(chance, MAX_CHANCE) * 3.6) : 0;
   const ticks = Array.from({length:72},(_,index) => {
     const major = index % 6 === 0;
     const r1 = major ? 176 : 181;
@@ -430,9 +460,9 @@ function upgraderWheel() {
               <stop offset="0" stop-color="#ffd34d"/>
               <stop offset="1" stop-color="#ffb000"/>
             </linearGradient>
-            <linearGradient id="wheelTailGold" x1="0" y1="0" x2="1" y2="0">
+            <linearGradient id="wheelTailArcGrad" x1="0" y1="0" x2="1" y2="0">
               <stop offset="0" stop-color="#f5c542" stop-opacity="0"/>
-              <stop offset="1" stop-color="#f5c542" stop-opacity="0.35"/>
+              <stop offset="1" stop-color="#f5c542" stop-opacity="0.85"/>
             </linearGradient>
             <filter id="wheelArcGlow" x="-20%" y="-20%" width="140%" height="140%">
               <feGaussianBlur in="SourceAlpha" stdDeviation="5" result="blur"/>
@@ -448,7 +478,7 @@ function upgraderWheel() {
           <circle cx="200" cy="200" r="128" fill="url(#wheelInnerGrad)" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
           <path class="wheel-success" d="${arcWidth ? wheelArcPath(arcWidth) : ''}" data-arc-width="${arcWidth}" fill="none" stroke="url(#wheelArcGold)" stroke-width="18" stroke-linecap="round" filter="url(#wheelArcGlow)"/>
           <g class="wheel-pointer" id="wheelPointer" style="transform:rotate(${state.pointerRotation||0}deg)">
-            <path class="wheel-tail" d="M200 200 L70.1 125 A150 150 0 0 1 200 50 Z" fill="url(#wheelTailGold)"/>
+            <path class="wheel-tail" d="M 103.58 85.09 A 150 150 0 0 1 200 50" fill="none" stroke="url(#wheelTailArcGrad)" stroke-width="18" stroke-linecap="round"/>
             <path d="M200 36 L190 58 L210 58 Z" fill="#ffc21a" stroke="#ffb800" stroke-width="1.5" stroke-linejoin="round"/>
           </g>
           <text class="wheel-number${chance<=0?' is-zero':''}" id="wheelChance" x="200" y="196" text-anchor="middle" dominant-baseline="central" font-size="${parts.size}">${parts.number}<tspan class="wheel-percent" font-size="28">${thinSpace}%</tspan></text>
@@ -485,9 +515,19 @@ function wheelArcPath(arcWidth) {
   return `M ${start.x} ${start.y} A 150 150 0 ${largeArc} 1 ${end.x} ${end.y}`;
 }
 
+function wheelTailPath(lengthDegrees) {
+  const point = angle => ({
+    x: (200 + 150 * Math.sin(angle * Math.PI / 180)).toFixed(2),
+    y: (200 - 150 * Math.cos(angle * Math.PI / 180)).toFixed(2)
+  });
+  const start = point(-lengthDegrees);
+  const end = point(0);
+  return `M ${start.x} ${start.y} A 150 150 0 0 1 ${end.x} ${end.y}`;
+}
+
 function animateWheelArc(pathEl, chance) {
   if (!pathEl) return;
-  const targetArc = chance > 0 ? Math.max(UPGRADE_WHEEL_CONFIG.minArcDegrees, Math.min(chance, 95) * 3.6) : 0;
+  const targetArc = chance > 0 ? Math.max(UPGRADE_WHEEL_CONFIG.minArcDegrees, Math.min(chance, MAX_CHANCE) * 3.6) : 0;
   if (targetArc <= 0) {
     if (pathEl._arcRaf) cancelAnimationFrame(pathEl._arcRaf);
     pathEl._arcRaf = null;
@@ -560,22 +600,41 @@ function upgraderTarget() {
 function upgraderControls() {
   const {locked, stake, chance, config} = useUpgrader();
   const target = itemById(state.targetId);
-  const eligible = stake > 0 && targetIsEnabled(target) && target && target.value > stake && state.upgradeBalance <= state.balance;
+  const edge = config?.houseEdge ?? upgradeHouseEdge();
+  const chanceOverMax = Boolean(target && stake > 0 && stake / target.value * 100 * (1 - edge) > MAX_CHANCE);
+  const eligible = stake > 0 && !chanceOverMax && targetIsEnabled(target) && target && target.value > stake && state.upgradeBalance <= state.balance;
+  const maxBalanceBet = upgradeMaxBalanceBet();
+  if (state.upgradeBalance > maxBalanceBet) state.upgradeBalance = maxBalanceBet;
+  const balanceBlocked = locked || !target;
   const displayAmount = state.currency === 'usd' ? (state.upgradeBalance * USD_PER_STAR).toFixed(2) : state.upgradeBalance;
-  const maxAmount = state.currency === 'usd' ? (state.balance * USD_PER_STAR).toFixed(2) : state.balance;
+  const maxAmount = state.currency === 'usd' ? (maxBalanceBet * USD_PER_STAR).toFixed(2) : maxBalanceBet;
   const inputStep = state.currency === 'usd' ? '.01' : '1';
-  const progress = state.balance ? Math.min(100, state.upgradeBalance / state.balance * 100) : 0;
+  const progress = maxBalanceBet ? Math.min(100, state.upgradeBalance / maxBalanceBet * 100) : 0;
+  const atMaxChance = chance >= MAX_CHANCE;
   const buttonText = state.previewing ? 'ИГРАЕМ…' : state.upgradeRolling ? 'ПРОКРУТКА…' : eligible ? `Улучшить · ${chance.toFixed(2)}%` : 'Улучшить · 0 %';
   return `<section class="upgrader-controls">
-    <div class="control-balance">
-      <label for="upgradeBalanceInput">Сумма баланса <span>макс. ${formatBalance(state.balance)}</span></label>
-      <div class="balance-input-row"><input id="upgradeBalanceInput" type="number" min="0" max="${maxAmount}" step="${inputStep}" value="${displayAmount}" oninput="setUpgradeBalance(this.value,false)" onchange="setUpgradeBalance(this.value,true)" ${locked?'disabled':''}><span>${state.currency==='usd'?'$':'★'}</span></div>
-      <input class="upg-slider balance-slider" id="upgradeBalanceSlider" type="range" min="0" max="${state.balance}" step="1" value="${state.upgradeBalance}" style="--slider-progress:${progress}%" oninput="setUpgradeBalance(this.value,false,true)" aria-label="Сумма ставки с баланса" ${locked||!state.balance?'disabled':''}>
-      <div class="control-total">Общая ставка: <b class="control-total-value upgrader-bet-total">${formatPrice(stake)}</b> · с баланса: <b class="balance-current">${formatPrice(state.upgradeBalance)}</b></div>
+    <div class="control-balance${balanceBlocked ? ' is-blocked' : ''}">
+      <div class="balance-top-row">
+        <label for="upgradeBalanceInput">Сумма баланса</label>
+        <span class="balance-pos-max">макс. ${formatBalance(maxBalanceBet)}</span>
+      </div>
+      ${!target ? `<div class="balance-hint">Сначала выберите цель</div>` : ''}
+      <div class="balance-input-row"><input id="upgradeBalanceInput" type="number" min="0" max="${maxAmount}" step="${inputStep}" value="${displayAmount}" oninput="setUpgradeBalance(this.value,false)" onchange="setUpgradeBalance(this.value,true)" ${balanceBlocked?'disabled':''}><span>${state.currency==='usd'?'$':'★'}</span></div>
+      <input class="upg-slider balance-slider" id="upgradeBalanceSlider" type="range" min="0" max="${maxBalanceBet}" step="1" value="${state.upgradeBalance}" style="--slider-progress:${progress}%" oninput="setUpgradeBalance(this.value,false,true)" aria-label="Сумма ставки с баланса" ${balanceBlocked?'disabled':''}>
+      <div class="balance-scale"><span>0</span><span>${formatPrice(maxBalanceBet)}</span></div>
+      <div class="balance-chips">
+        <button onclick="setBalanceBetPercent(10)" ${balanceBlocked?'disabled':''}>+10%</button>
+        <button onclick="setBalanceBetPercent(25)" ${balanceBlocked?'disabled':''}>+25%</button>
+        <button onclick="setBalanceBetPercent(50)" ${balanceBlocked?'disabled':''}>50%</button>
+        <button onclick="setBalanceBetPercent('max')" ${balanceBlocked?'disabled':''}>Макс</button>
+        <button onclick="setBalanceBetPercent('reset')" ${balanceBlocked?'disabled':''}>Сброс</button>
+      </div>
+      <div class="control-total${atMaxChance ? ' is-max' : ''}">Общая ставка: <b class="control-total-value upgrader-bet-total">${formatPrice(stake)}</b> · шанс <b class="control-chance">${chance ? chance.toFixed(2) + '%' : '0%'}</b>${atMaxChance ? ' <span class="max-badge">МАКС</span>' : ''} · с баланса: <b class="balance-current">${formatPrice(state.upgradeBalance)}</b></div>
+      ${chanceOverMax ? `<div class="upgrade-warning" role="alert">Шанс не может быть выше 80%. Уберите предмет или выберите цель дороже</div>` : ''}
     </div>
     <div class="control-action">
       <button class="upgrade-btn primary preview-btn" onclick="previewUpgrade()" ${locked||!eligible?'disabled':''}>${buttonText}</button>
-      <small>${eligible ? 'Результат определяется сервером' : `Выберите ставку и цель дороже неё (шанс до ${config.maxChance}%)`}</small>
+      <small>${eligible ? 'Результат определяется сервером' : `Выберите ставку и цель дороже неё (шанс до ${MAX_CHANCE}%)`}</small>
     </div>
     <div class="control-quick">
       <span>Быстрый выбор цели</span>
@@ -666,7 +725,8 @@ function upgraderTargetItems() {
   const maximum = maximumInput ? currencyInputToStars(maximumInput) : Infinity;
   const sort = $('#upgTargetSort')?.value || 'default';
   const stake = useUpgrader().stake;
-  const items = allItems().filter(item => targetIsEnabled(item) && item.value > stake && item.value >= minimum && item.value <= maximum && item.name.toLowerCase().includes(query));
+  const minByChance = stake > 0 ? stake * (1 - upgradeHouseEdge()) / (MAX_CHANCE / 100) : 0;
+  const items = allItems().filter(item => targetIsEnabled(item) && item.value > stake && item.value >= minByChance && item.value >= minimum && item.value <= maximum && item.name.toLowerCase().includes(query));
   if (sort === 'asc') items.sort((a, b) => a.value - b.value);
   if (sort === 'desc') items.sort((a, b) => b.value - a.value);
   return items;
@@ -710,7 +770,7 @@ function quickMaxTarget() {
   if (!stake || stake <= 0) { toast('Сначала выберите ставку'); return; }
   const houseEdge = config?.houseEdge ?? 0.05;
   const candidates = allItems().filter(item => targetIsEnabled(item) && item.value > stake)
-    .filter(item => (stake / item.value) * 100 * (1 - houseEdge) >= 0.01);
+    .filter(item => (stake / item.value) * 100 * (1 - houseEdge) >= 0.01 && upgradeRawChance(stake, item.value) <= MAX_CHANCE);
   if (!candidates.length) { toast('Нет доступной цели'); return; }
   candidates.sort((a, b) => b.value - a.value);
   selectTarget(candidates[0].id);
@@ -724,7 +784,8 @@ function filteredTargetItems() {
   const maximum = maximumInput ? currencyInputToStars(maximumInput) : Infinity;
   const sort = $('#targetSort')?.value || 'default';
   const stake = useUpgrader().stake;
-  const items = allItems().filter(item => targetIsEnabled(item) && item.value > stake && item.value >= minimum && item.value <= maximum && item.name.toLowerCase().includes(query));
+  const minByChance = stake > 0 ? stake * (1 - upgradeHouseEdge()) / (MAX_CHANCE / 100) : 0;
+  const items = allItems().filter(item => targetIsEnabled(item) && item.value > stake && item.value >= minByChance && item.value >= minimum && item.value <= maximum && item.name.toLowerCase().includes(query));
   if (sort === 'asc') items.sort((a, b) => a.value - b.value);
   if (sort === 'desc') items.sort((a, b) => b.value - a.value);
   return items;
@@ -810,29 +871,23 @@ function setChance(chance) {
   const stake = upgradeStake();
   if (!stake) { toast('Сначала выберите предметы или добавьте звёзды'); return; }
   const config = useUpgrader().config;
-  const target = allItems().filter(item=>targetIsEnabled(item)&&item.value>stake)
+  const target = allItems().filter(item=>targetIsEnabled(item)&&item.value>stake&&upgradeRawChance(stake,item.value)<=MAX_CHANCE)
     .sort((left,right)=>Math.abs(calcUpgradeChance(stake,left.value,config)-chance)
       -Math.abs(calcUpgradeChance(stake,right.value,config)-chance))[0];
   if (!target) { toast('В каталоге нет подходящей цели'); return; }
   clearUpgradeOutcome();
-  state.targetId = target.id;
-  state.upgradeRequestId = null;
-  persist();
-  render();
+  state.targetId = target.id; state.upgradeRequestId = null; clampBalanceBetToMax(); persist(); render();
   toast(`Подобрана цель с шансом ${state.chance.toFixed(2)}%`);
 }
 
 function setMultiplier(multiplier) {
   const stake = upgradeStake();
   if (!stake) { toast('Сначала выберите предметы или добавьте звёзды'); return; }
-  const target = allItems().filter(item=>targetIsEnabled(item)&&item.value>stake)
+  const target = allItems().filter(item=>targetIsEnabled(item)&&item.value>stake&&upgradeRawChance(stake,item.value)<=MAX_CHANCE)
     .sort((a,b)=>Math.abs(a.value-stake*multiplier)-Math.abs(b.value-stake*multiplier))[0];
   if (!target) { toast('Для этого множителя нет подходящей цели'); return; }
   clearUpgradeOutcome();
-  state.targetId = target.id;
-  state.upgradeRequestId = null;
-  persist();
-  render();
+  state.targetId = target.id; state.upgradeRequestId = null; clampBalanceBetToMax(); persist(); render();
   toast(`Подобрана цель ×${multiplier}: ${target.name}`);
 }
 
@@ -967,9 +1022,39 @@ async function animateUpgradePointer(finalAngle) {
     +((finalAngle-currentAngle+360)%360);
   const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const duration=reducedMotion?0:UPGRADE_WHEEL_CONFIG.durationMs;
+  const tail=pointer.querySelector('.wheel-tail');
+  let tailRaf=null;
+  const stopTail=()=>{
+    if(tailRaf)cancelAnimationFrame(tailRaf);
+    tailRaf=null;
+    if(tail){
+      tail.style.opacity='0';
+      tail.setAttribute('d',wheelTailPath(40));
+    }
+  };
+  if(tail && duration>0){
+    const tailStartedAt=performance.now();
+    tail.style.opacity='0.9';
+    tail.setAttribute('d',wheelTailPath(40));
+    const shrinkStart=duration*0.55;
+    const stepTail=now=>{
+      const elapsed=now-tailStartedAt;
+      if(elapsed>=duration){ stopTail(); return; }
+      if(elapsed>shrinkStart){
+        const factor=Math.max(0,1-(elapsed-shrinkStart)/(duration-shrinkStart));
+        const length=40*factor;
+        tail.style.opacity=String(0.9*factor);
+        tail.setAttribute('d',length>0.5?wheelTailPath(length):'');
+      }
+      tailRaf=requestAnimationFrame(stepTail);
+    };
+    tailRaf=requestAnimationFrame(stepTail);
+  } else if(tail){
+    tail.style.opacity='0';
+  }
   pointer.style.transition=`transform ${duration}ms cubic-bezier(0.12, 0.8, 0.2, 1)`;
   pointer.style.transformBox='view-box';
-  pointer.style.transformOrigin='center';
+  pointer.style.transformOrigin='200px 200px';
   void pointer.getBoundingClientRect();
   await new Promise(resolve => {
     let finished=false;
@@ -985,6 +1070,7 @@ async function animateUpgradePointer(finalAngle) {
     pointer.addEventListener('transitionend',finish);
     pointer.style.transform = `rotate(${total}deg)`;
   });
+  stopTail();
   return total;
 }
 
@@ -1018,6 +1104,7 @@ function toggleSourceIndex(index) {
     state.sourceIndexes.push(index);
   }
   if (itemById(state.targetId)?.value <= upgradeStake()) state.targetId = null;
+  clampBalanceBetToMax();
   state.upgradeRequestId=null;
   persist();
   render();
@@ -1028,6 +1115,7 @@ function removeSourceIndex(index) {
   clearUpgradeOutcome();
   state.sourceIndexes = state.sourceIndexes.filter(selected=>selected!==index);
   if (itemById(state.targetId)?.value <= upgradeStake()) state.targetId = null;
+  clampBalanceBetToMax();
   state.upgradeRequestId=null;
   persist();
   render();
@@ -1043,9 +1131,7 @@ function selectTarget(id) {
   }
   clearUpgradeOutcome();
   state.upgradeRequestId=null;
-  state.targetId = id;
-  persist();
-  render();
+  state.targetId = id; clampBalanceBetToMax(); persist(); render();
   toast(`Цель выбрана: ${item.name}`);
 }
 
@@ -1081,8 +1167,8 @@ function refreshUpgraderControls() {
   const input=$('#upgradeBalanceInput');
   if(input&&document.activeElement!==input)input.value=amount;
   const slider=$('#upgradeBalanceSlider');
-  if(slider)slider.value=state.upgradeBalance;
-  const progress=state.balance?Math.min(100,state.upgradeBalance/state.balance*100):0;
+  if(slider){slider.max=upgradeMaxBalanceBet();slider.value=state.upgradeBalance;}
+  const maxBet=upgradeMaxBalanceBet(); const progress=maxBet?Math.min(100,state.upgradeBalance/maxBet*100):0;
   if(slider)slider.style.setProperty('--slider-progress',`${progress}%`);
   const balanceLabel=$('.balance-current');
   if(balanceLabel)balanceLabel.textContent=formatPrice(state.upgradeBalance);
@@ -1104,12 +1190,214 @@ function refreshUpgraderControls() {
   if(arc)animateWheelArc(arc,chance);
   const button=$('.preview-btn');
   if(button){
-    const eligible=stake>0&&targetIsEnabled(target)&&target?.value>stake&&state.upgradeBalance<=state.balance;
+    const eligible=stake>0&&targetIsEnabled(target)&&target?.value>stake&&state.upgradeBalance<=state.balance&&!(target&&stake/target.value*100*(1-(config?.houseEdge??0.05))>MAX_CHANCE);
     button.disabled=locked||!eligible;
     button.textContent=eligible?`Улучшить · ${chance.toFixed(2)}%`:'Выберите ставку';
   }
   if (typeof upgraderFilterTargets === 'function') upgraderFilterTargets();
   filterTargets();
+}
+
+function calcUpgradeChance(stake,targetValue,config=useUpgrader().config) {
+  if (!stake||!targetValue||targetValue<=stake) return 0;
+  const maxChance=Math.min(MAX_CHANCE, config?.maxChance ?? MAX_CHANCE);
+  const minChance=config?.minChance ?? 0.01;
+  const edge=config?.houseEdge ?? 0.05;
+  return Math.min(maxChance,Math.max(minChance, Number((stake/targetValue*100*(1-edge)).toFixed(2))));
+}
+
+function setUpgradeBalance(value, repaint=true, rawStars=false) {
+  const previousTargetId=state.targetId;
+  const amount = rawStars ? Number(value) : Number(value)===0 ? 0 : currencyInputToStars(value);
+  if (value===''||value===null) {
+    state.upgradeBalance=0;
+  } else if (!Number.isSafeInteger(amount)||amount<0||amount>state.balance) {
+    toast('Введите сумму в пределах доступного баланса');
+    if (repaint) render();
+    return;
+  } else if (amount>0 && !itemById(state.targetId)) {
+    toast('Сначала выберите цель');
+    if (repaint) render();
+    return;
+  } else if (amount>upgradeMaxBalanceBet()) {
+    state.upgradeBalance=upgradeMaxBalanceBet();
+    toast('Максимальный шанс 80%');
+  } else {
+    state.upgradeBalance=amount;
+  }
+  clearUpgradeOutcome();
+  state.upgradeRequestId=null;
+  if (itemById(state.targetId)?.value<=upgradeStake()) state.targetId=null;
+  clampBalanceBetToMax();
+  state.chance=useUpgrader().chance;
+  persist();
+  if (repaint||previousTargetId!==state.targetId) { render(); return; }
+  refreshUpgraderControls();
+}
+
+function stopWinConfetti(backdrop) {
+  if (!backdrop) return;
+  if (backdrop._confettiRaf) cancelAnimationFrame(backdrop._confettiRaf);
+  if (backdrop._confettiTimer) clearTimeout(backdrop._confettiTimer);
+  backdrop._confettiRaf=null;
+  backdrop._confettiTimer=null;
+  backdrop.querySelector('.win-confetti-canvas')?.remove();
+}
+
+function launchWinConfetti(backdrop) {
+  if (!backdrop||window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  stopWinConfetti(backdrop);
+  const canvas=document.createElement('canvas');
+  canvas.className='win-confetti-canvas';
+  backdrop.appendChild(canvas);
+  const ctx=canvas.getContext('2d');
+  if (!ctx) { canvas.remove(); return; }
+  const dpr=Math.min(2,window.devicePixelRatio||1);
+  canvas.width=window.innerWidth*dpr;
+  canvas.height=window.innerHeight*dpr;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  const colors=['#f5c542','#ffd34d','#5b6cff','#2ee59d','#ffffff'];
+  const small=window.innerWidth<600;
+  const particles=[];
+  const spawn=(count,power=1)=>{
+    for(let i=0;i<count;i++){
+      const left=i%2===0;
+      particles.push({type:'confetti',x:left?window.innerWidth*0.06:window.innerWidth*0.94,y:window.innerHeight*0.97,vx:(left?1:-1)*(1.5+Math.random()*5)*power,vy:-(10+Math.random()*7)*power,size:5+Math.random()*6,color:colors[(Math.random()*colors.length)|0],circle:Math.random()<0.35,rot:Math.random()*Math.PI*2,vr:(Math.random()-0.5)*0.3,sway:Math.random()*Math.PI*2,life:0,maxLife:180+Math.random()*60});
+    }
+  };
+  const spawnSparks=count=>{
+    const cx=window.innerWidth/2;
+    const cy=window.innerHeight/2;
+    for(let i=0;i<count;i++){
+      particles.push({type:'spark',x:cx+(Math.random()-0.5)*Math.min(560,window.innerWidth*0.85),y:cy+(Math.random()-0.5)*Math.min(440,window.innerHeight*0.65),size:3+Math.random()*5,phase:Math.random()*Math.PI*2,life:0,maxLife:150+Math.random()*90,color:'#f5c542'});
+    }
+  };
+  spawn(small?60:120);
+  spawnSparks(small?15:30);
+  backdrop._confettiTimer=setTimeout(()=>{ if(document.body.contains(backdrop)) spawn(small?20:40,0.75); },700);
+  let last=performance.now();
+  const frame=now=>{
+    const dt=Math.min(3,(now-last)/16.7);
+    last=now;
+    ctx.clearRect(0,0,window.innerWidth,window.innerHeight);
+    let alive=false;
+    for(const p of particles){
+      if(p.life>=p.maxLife) continue;
+      alive=true;
+      p.life+=dt;
+      const fade=Math.max(0,Math.min(1,(p.maxLife-p.life)/30));
+      if(p.type==='confetti'){
+        p.vy+=0.32*dt;
+        p.sway+=0.08*dt;
+        p.x+=(p.vx+Math.sin(p.sway)*1.2)*dt;
+        p.y+=p.vy*dt;
+        p.rot+=p.vr*dt;
+        ctx.save();
+        ctx.globalAlpha=fade;
+        ctx.translate(p.x,p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle=p.color;
+        if(p.circle){ ctx.beginPath(); ctx.arc(0,0,p.size/2,0,Math.PI*2); ctx.fill(); }
+        else ctx.fillRect(-p.size/2,-p.size/3,p.size,p.size*0.66);
+        ctx.restore();
+      } else {
+        const twinkle=0.35+0.65*Math.abs(Math.sin(p.phase+p.life*0.08));
+        ctx.save();
+        ctx.globalAlpha=fade*twinkle;
+        ctx.fillStyle=p.color;
+        ctx.translate(p.x,p.y);
+        const s=p.size;
+        ctx.beginPath();
+        ctx.moveTo(0,-s);
+        ctx.lineTo(s*0.28,-s*0.28);
+        ctx.lineTo(s,0);
+        ctx.lineTo(s*0.28,s*0.28);
+        ctx.lineTo(0,s);
+        ctx.lineTo(-s*0.28,s*0.28);
+        ctx.lineTo(-s,0);
+        ctx.lineTo(-s*0.28,-s*0.28);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+    if(alive){
+      backdrop._confettiRaf=requestAnimationFrame(frame);
+    } else {
+      backdrop._confettiRaf=null;
+      canvas.remove();
+    }
+  };
+  backdrop._confettiRaf=requestAnimationFrame(frame);
+}
+
+function startWinPriceCounter(backdrop) {
+  const el=backdrop.querySelector('.win-price');
+  if (!el||!el.isConnected) return;
+  const finalValue=Number(el.dataset.price||0);
+  const finalText=formatPrice(finalValue);
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { el.textContent=finalText; return; }
+  const duration=800;
+  let startedAt=null;
+  const step=now=>{
+    if(startedAt===null) startedAt=now;
+    const t=Math.min(1,(now-startedAt)/duration);
+    const eased=1-Math.pow(1-t,3);
+    el.textContent=formatPrice(Math.round(finalValue*eased));
+    if(t<1&&el.isConnected) requestAnimationFrame(step);
+    else el.textContent=finalText;
+  };
+  requestAnimationFrame(step);
+}
+
+function closeWinResult(el) {
+  const backdrop=el?.classList?.contains('modal-backdrop')?el:el?.closest?.('.modal-backdrop');
+  if (!backdrop||backdrop.classList.contains('closing')) return;
+  stopWinConfetti(backdrop);
+  if (backdrop._winKeyHandler) document.removeEventListener('keydown',backdrop._winKeyHandler);
+  backdrop.classList.add('closing');
+  setTimeout(()=>{
+    backdrop.remove();
+    if (!document.querySelector('.win-result-backdrop')) document.body.classList.remove('result-open');
+  },250);
+}
+
+function ResultModal(won,item,result) {
+  const backdrop=document.createElement('div');
+  backdrop.className='modal-backdrop win-result-backdrop';
+  const roll=Number(result?.roll||0).toFixed(2);
+  const chance=Number(result?.chance||0).toFixed(2);
+  backdrop.innerHTML=won?`<div class="result-modal upgrader-result-modal win-result-card" role="dialog" aria-modal="true" aria-label="Победа">
+    <div class="result-emblem won">★</div>
+    <div class="result-kicker">ZOVUP · ПОБЕДА</div>
+    <h2 class="win-title" data-text="Победа!">Победа!</h2>
+    <div class="win-item-wrap"><div class="win-rays"></div><div class="result-gift-visual win-item" style="--rarity:${RARITY_COLORS[item?.rarity]||'#f5c542'}">${item?giftVisual(item,124):'✦'}</div></div>
+    <h3 class="win-name">+ ${escapeHtml(item?.name||'')}</h3>
+    ${item?`<span class="rarity-badge" style="--rarity:${RARITY_COLORS[item.rarity]||'#f5c542'}">${escapeHtml(item.rarity||'')}</span>`:''}
+    <div class="win-price" data-price="${item?item.value:0}">$0.00</div>
+    <div class="result-roll">Ролл ${roll} · шанс ${chance}%</div>
+    <button class="primary win-continue" onclick="closeWinResult(this)">Продолжить</button>
+  </div>`:`<div class="result-modal upgrader-result-modal loss-result-card" role="dialog" aria-modal="true" aria-label="Не повезло">
+    <div class="result-emblem lost">✕</div>
+    <div class="result-kicker loss">ZOVUP · НЕ ПОВЕЗЛО</div>
+    <h2>Не повезло</h2>
+    <div class="result-gift-visual loss-item">${item?giftVisual(item,104):'🔒'}</div>
+    <p class="loss-text">Ставка сгорела</p>
+    <div class="result-roll">Ролл ${roll} · шанс ${chance}%</div>
+    <button class="primary win-continue" onclick="closeWinResult(this)">Попробовать снова</button>
+  </div>`;
+  document.body.appendChild(backdrop);
+  document.body.classList.add('result-open');
+  backdrop.onclick=event=>{ if(event.target===backdrop) closeWinResult(backdrop); };
+  const onKey=event=>{ if(event.key==='Escape') closeWinResult(backdrop); };
+  backdrop._winKeyHandler=onKey;
+  document.addEventListener('keydown',onKey);
+  initCustomGifts(backdrop);
+  backdrop.querySelector('.win-continue')?.focus({preventScroll:true});
+  if(won){
+    setTimeout(()=>startWinPriceCounter(backdrop),600);
+    launchWinConfetti(backdrop);
+  }
 }
 
 function openSelector(kind) {

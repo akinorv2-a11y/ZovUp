@@ -19,7 +19,7 @@ const UPGRADER_CONFIG = Object.freeze({
   houseEdge: 0.05,
   maxItems: 3,
   minChance: 0.01,
-  maxChance: 95,
+  maxChance: 80,
   targetPageSize: 24,
 });
 const AVATARS = ['🦊', '🐸', '🐼', '🦁', '👾', '🤖', '🐯', '🦄'];
@@ -844,8 +844,7 @@ async function handleApi(req, res, url) {
       const stake = items.reduce((sum, id) => sum + getGift(id).v, balanceAmount);
       if (!stake || target.v <= stake) throw httpError(400, 'Цель должна быть дороже ставки');
       const chance = Math.min(
-        UPGRADER_CONFIG.maxChance,
-        Math.max(UPGRADER_CONFIG.minChance, Number(
+        UPGRADER_CONFIG.maxChance, Math.max(UPGRADER_CONFIG.minChance, Number(
           (stake / target.v * 100 * (1 - UPGRADER_CONFIG.houseEdge)).toFixed(2),
         )),
       );
