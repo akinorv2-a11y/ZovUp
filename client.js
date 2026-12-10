@@ -1405,6 +1405,64 @@ function ResultModal(won,item,result) {
   }
 }
 
+const __origApplyServerState = applyServerState;
+const __origPersist = persist;
+let __serverGiftsById = new Map();
+let __serverCasesById = new Map();
+const LOCAL_CATALOG_KEY = 'zovup:local-catalog:v1';
+function __loadLocalCatalog() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LOCAL_CATALOG_KEY) || 'null');
+    return {gifts: Array.isArray(parsed?.gifts) ? parsed.gifts : [], cases: Array.isArray(parsed?.cases) ? parsed.cases : []};
+  } catch { return {gifts: [], cases: []}; }
+}
+function __saveLocalCatalog(gifts, cases) {
+  try { localStorage.setItem(LOCAL_CATALOG_KEY, JSON.stringify({gifts, cases})); } catch {}
+}
+function __divergedItems(items, serverById) {
+  if (!Array.isArray(items)) return [];
+  return items.filter(item => {
+    if (!item?.id) return false;
+    const serverItem = serverById.get(item.id);
+    if (!serverItem) return true;
+    try { return JSON.stringify(item) !== JSON.stringify(serverItem); } catch { return true; }
+  });
+}
+function __mergeLocalCatalog(items, candidates) {
+  if (!Array.isArray(items) || !candidates.length) return items;
+  const byId = new Map(items.filter(item => item?.id).map(item => [item.id, item]));
+  for (const candidate of candidates) if (candidate?.id) byId.set(candidate.id, candidate);
+  const merged = items.map(item => byId.get(item.id) || item);
+  const existing = new Set(items.map(item => item?.id));
+  for (const candidate of candidates) if (candidate?.id && !existing.has(candidate.id)) merged.push(candidate);
+  return merged;
+}
+function __collectPreserved(items, serverById, savedItems) {
+  const currentById = new Map((Array.isArray(items) ? items : []).filter(item => item?.id).map(item => [item.id, item]));
+  const preserved = new Map();
+  for (const saved of savedItems || []) if (saved?.id && currentById.has(saved.id)) preserved.set(saved.id, currentById.get(saved.id));
+  for (const diverged of __divergedItems(items, serverById)) preserved.set(diverged.id, diverged);
+  return [...preserved.values()];
+}
+applyServerState = function(data) {
+  const beforeGifts = Array.isArray(state.gifts) ? [...state.gifts] : [];
+  const beforeCases = Array.isArray(state.cases) ? [...state.cases] : [];
+  const saved = __loadLocalCatalog();
+  const giftCandidates = [...saved.gifts, ...(__serverGiftsById.size ? __divergedItems(beforeGifts, __serverGiftsById) : [])];
+  const caseCandidates = [...saved.cases, ...(__serverCasesById.size ? __divergedItems(beforeCases, __serverCasesById) : [])];
+  __origApplyServerState(data);
+  if (Array.isArray(data?.gifts)) __serverGiftsById = new Map(data.gifts.filter(item => item?.id).map(item => [item.id, item]));
+  if (Array.isArray(data?.cases)) __serverCasesById = new Map(data.cases.filter(item => item?.id).map(item => [item.id, item]));
+  if (Array.isArray(state.gifts)) state.gifts = __mergeLocalCatalog(state.gifts, giftCandidates);
+  if (Array.isArray(state.cases)) state.cases = __mergeLocalCatalog(state.cases, caseCandidates);
+  __saveLocalCatalog(__collectPreserved(state.gifts, __serverGiftsById, giftCandidates), __collectPreserved(state.cases, __serverCasesById, caseCandidates));
+};
+persist = function() {
+  const saved = __loadLocalCatalog();
+  __saveLocalCatalog(__collectPreserved(state.gifts, __serverGiftsById, saved.gifts), __collectPreserved(state.cases, __serverCasesById, saved.cases));
+  return __origPersist();
+};
+
 function openSelector(kind) {
   const isSource = kind === 'source';
   const backdrop = document.createElement('div');
