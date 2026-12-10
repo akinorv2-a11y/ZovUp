@@ -443,6 +443,8 @@ function upgraderWheel() {
   const label = state.upgradeOutcome === 'success' ? 'ПОБЕДА' : state.upgradeOutcome === 'failure' ? 'ПРОИГРЫШ' : 'ШАНС';
   const parts = wheelChanceParts(chance);
   const thinSpace = String.fromCharCode(8201);
+  const promptTargetRaw = itemById(state.targetId);
+  const promptTarget = promptTargetRaw && promptTargetRaw.value > useUpgrader().stake ? promptTargetRaw : null;
   return `<div class="upgrader-wheel-wrap">
     <div class="chance-wheel${state.upgradeRolling?' spinning':''}${outcomeClass}${chance<=0&&!state.upgradeRolling?' is-idle':''}">
       <div class="wheel-scale">
@@ -484,7 +486,9 @@ function upgraderWheel() {
           <text class="wheel-caption${chance<=0?' is-zero':''}" x="201.5" y="236" text-anchor="middle">${escapeHtml(label)}</text>
         </svg>
       </div>
+      <div class="wheel-center-prompt">${promptTarget?`<b>${escapeHtml(promptTarget.name)}</b><small>${formatPrice(promptTarget.value)}</small>`:`<span class="wheel-center-plus">+</span><b>Выберите цель</b>`}</div>
     </div>
+    <div class="wheel-chance-caption">Шанс улучшения <b id="wheelChanceCaption">${formatWheelChance(chance)}</b></div>
   </div>`;
 }
 
@@ -1180,6 +1184,8 @@ function refreshUpgraderControls() {
     chanceLabel.classList.toggle('is-zero',chance<=0);
     const caption=$('.wheel-caption');
     if(caption)caption.classList.toggle('is-zero',chance<=0);
+    const chanceCaption=$('#wheelChanceCaption');
+    if(chanceCaption)chanceCaption.textContent=formatWheelChance(chance);
   }
   const wheel=$('.chance-wheel');
   if(wheel)wheel.classList.toggle('is-idle',chance<=0);
