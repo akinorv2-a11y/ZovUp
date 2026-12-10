@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -15,6 +15,13 @@ const MAX_CASE_PREVIEW_BYTES = 2 * 1024 * 1024;
 const MAX_JSON_BODY_BYTES = 3_000_000;
 const MAX_TELEGRAM_PAGE_BYTES = 1_000_000;
 const MAX_GIFT_ANIMATION_BYTES = 2_000_000;
+const UPGRADER_CONFIG = Object.freeze({
+  houseEdge: 0.05,
+  maxItems: 3,
+  minChance: 0.01,
+  maxChance: 95,
+  targetPageSize: 24,
+});
 const AVATARS = ['🦊', '🐸', '🐼', '🦁', '👾', '🤖', '🐯', '🦄'];
 const GIFTS = [
   { id: 'teddy', n: 'Мишка', v: 15 }, { id: 'heart', n: 'Сердце', v: 25 },
@@ -100,7 +107,16 @@ db.exec(`
     gift_name TEXT NOT NULL,
     value INTEGER NOT NULL,
     won INTEGER NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    upgrade_target_id TEXT,
+    target_value INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS upgrade_requests (
+    username TEXT NOT NULL REFERENCES users(username) ON DELETE CASCADE,
+    request_id TEXT NOT NULL,
+    result TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (username, request_id)
   );
   CREATE TABLE IF NOT EXISTS bonus_claims (
     username TEXT NOT NULL,
@@ -113,6 +129,13 @@ db.exec(`
 if (!db.prepare('PRAGMA table_info(operations)').all()
   .some(column => column.name === 'gift_id')) {
   db.exec('ALTER TABLE operations ADD COLUMN gift_id TEXT');
+}
+const operationColumns = db.prepare('PRAGMA table_info(operations)').all();
+if (!operationColumns.some(column => column.name === 'upgrade_target_id')) {
+  db.exec('ALTER TABLE operations ADD COLUMN upgrade_target_id TEXT');
+}
+if (!operationColumns.some(column => column.name === 'target_value')) {
+  db.exec('ALTER TABLE operations ADD COLUMN target_value INTEGER');
 }
 const caseColumns = db.prepare('PRAGMA table_info(cases)').all();
 if (!caseColumns.some(column => column.name === 'preview')) {
@@ -294,8 +317,14 @@ function userView(row) {
 function stateFor(session) {
   const config = key => db.prepare('SELECT value FROM app_config WHERE key = ?').get(key)?.value;
   const operations = db.prepare(`
-    SELECT id, username, display_name, type, gift_id, gift_name, value, won, created_at
+    SELECT id, username, display_name, type, gift_id, gift_name, value, won, created_at,
+      upgrade_target_id, target_value
     FROM operations ORDER BY id DESC LIMIT 20
+  `).all();
+  const recentUpgrades = db.prepare(`
+    SELECT id, username, display_name, type, gift_id, gift_name, value, won, created_at,
+      upgrade_target_id, target_value
+    FROM operations WHERE type = 'upgrade' ORDER BY id DESC LIMIT 10
   `).all();
   return {
     user: userView(db.prepare('SELECT * FROM users WHERE username = ?').get(session.username)),
@@ -310,6 +339,8 @@ function stateFor(session) {
       items: JSON.parse(row.items),
     })),
     operations,
+    recentUpgrades,
+    upgraderConfig: UPGRADER_CONFIG,
     online: Number(config('online_override') || db.prepare('SELECT COUNT(*) AS count FROM users').get().count),
     bonuses: {
       dailyAmount: Number(config('daily_bonus_amount') || 10),
@@ -776,39 +807,56 @@ async function handleApi(req, res, url) {
   if (method === 'POST' && path === '/api/upgrades') {
     requireUser(session);
     const body = await readBody(req);
-    if (!Array.isArray(body.itemIndexes) || body.itemIndexes.length > 3
-      || body.itemIndexes.some(index => !Number.isInteger(index))
-      || new Set(body.itemIndexes).size !== body.itemIndexes.length) {
-      throw httpError(400, 'Выберите не более трёх разных предметов');
+    if (!Array.isArray(body.itemIds) || body.itemIds.length > UPGRADER_CONFIG.maxItems
+      || body.itemIds.some(id => typeof id !== 'string' || id.length > 128)) {
+      throw httpError(400, `Выберите не более ${UPGRADER_CONFIG.maxItems} предметов`);
     }
     const balanceAmount = body.balanceAmount ?? 0;
     if (!Number.isSafeInteger(balanceAmount) || balanceAmount < 0) {
       throw httpError(400, 'Некорректное количество звёзд');
     }
-    const target = getGift(body.targetId);
-    if (target.upgradeEnabled === false) {
-      throw httpError(400, 'Этот подарок сейчас выключен в апгрейдере');
+    if (typeof body.targetId !== 'string' || body.targetId.length > 128) {
+      throw httpError(400, 'Выберите корректную цель');
+    }
+    const requestId = body.requestId ?? randomUUID();
+    if (typeof requestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(requestId)) {
+      throw httpError(400, 'Некорректный идентификатор запроса');
     }
     const result = transaction(() => {
+      const previous = db.prepare(`
+        SELECT result FROM upgrade_requests WHERE username = ? AND request_id = ?
+      `).get(session.username, requestId);
+      if (previous) return JSON.parse(previous.result);
+
+      const target = getGift(body.targetId);
+      if (target.upgradeEnabled === false) {
+        throw httpError(400, 'Этот подарок сейчас выключен в апгрейдере');
+      }
       const user = currentUser(session);
       const inventory = JSON.parse(user.inventory);
       if (balanceAmount > user.balance) throw httpError(400, 'Не хватает звёзд');
-      if (body.itemIndexes.some(index => index < 0 || index >= inventory.length)) {
-        throw httpError(400, 'Предмет уже отсутствует в инвентаре');
+      for (const id of body.itemIds) {
+        const index = inventory.indexOf(id);
+        if (index < 0) throw httpError(400, 'Предмет уже отсутствует в инвентаре');
+        inventory[index] = null;
       }
-      const items = body.itemIndexes.map(index => inventory[index]);
+      const items = body.itemIds;
       const stake = items.reduce((sum, id) => sum + getGift(id).v, balanceAmount);
       if (!stake || target.v <= stake) throw httpError(400, 'Цель должна быть дороже ставки');
-      const chance = Math.min(0.85, stake / target.v * 0.88);
-      const draw = (randomBytes(6).readUIntBE(0, 6) + 0.5) / 2 ** 48;
-      const won = draw < chance;
-      const sectorAngle = draw * 360;
-      const stopAngle = sectorAngle;
-      body.itemIndexes.slice().sort((a, b) => b - a).forEach(index => inventory.splice(index, 1));
+      const chance = Math.min(
+        UPGRADER_CONFIG.maxChance,
+        Math.max(UPGRADER_CONFIG.minChance, Number(
+          (stake / target.v * 100 * (1 - UPGRADER_CONFIG.houseEdge)).toFixed(2),
+        )),
+      );
+      const roll = randomInt(0, 10_000) / 100;
+      const won = roll < chance;
+      const finalAngle = roll * 3.6;
+      const remainingInventory = inventory.filter(id => id !== null);
       let balance = user.balance - balanceAmount;
       let cashback = 0;
       if (won) {
-        inventory.push(target.id);
+        remainingInventory.push(target.id);
       } else if (stake >= 150) {
         cashback = Math.max(1, Math.floor(stake * 0.02));
         balance += cashback;
@@ -817,12 +865,29 @@ async function handleApi(req, res, url) {
         UPDATE users SET balance = ?, inventory = ?,
           upgrades_won = upgrades_won + ?, cashback = cashback + ?
         WHERE username = ?
-      `).run(balance, JSON.stringify(inventory), won ? 1 : 0, cashback, session.username);
+      `).run(balance, JSON.stringify(remainingInventory), won ? 1 : 0, cashback, session.username);
       db.prepare(`
-        INSERT INTO operations (username, display_name, type, gift_id, gift_name, value, won)
-        VALUES (?, ?, 'upgrade', ?, ?, ?, ?)
-      `).run(session.username, user.display_name, won ? target.id : null, won ? target.n : 'Неудачный апгрейд', stake, won ? 1 : 0);
-      return { won, prizeId: won ? target.id : null, itemIds: items, stake, cashback, chance, stopAngle };
+        INSERT INTO operations (
+          username, display_name, type, gift_id, gift_name, value, won, upgrade_target_id, target_value
+        ) VALUES (?, ?, 'upgrade', ?, ?, ?, ?, ?, ?)
+      `).run(session.username, user.display_name, won ? target.id : null, won ? target.n : 'Неудачный апгрейд',
+        stake, won ? 1 : 0, target.id, target.v);
+      const outcome = {
+        win: won,
+        won,
+        roll,
+        prizeId: won ? target.id : null,
+        itemIds: items,
+        stake,
+        cashback,
+        chance,
+        finalAngle,
+        stopAngle: finalAngle,
+      };
+      db.prepare(`
+        INSERT INTO upgrade_requests (username, request_id, result) VALUES (?, ?, ?)
+      `).run(session.username, requestId, JSON.stringify(outcome));
+      return outcome;
     });
     return json(res, 200, { ...stateFor(session), ...result });
   }

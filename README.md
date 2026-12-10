@@ -35,6 +35,12 @@ account, choose Stars or a gift, set a quantity, and confirm the grant.
 A responsive **Промокод** tab is available on desktop and mobile; the one-time
 admin code can only be redeemed by the verified `@pudw_pudw` Telegram account.
 
+The Upgrader calculates odds and resolves every roll on the server. Its house
+edge, item limit, chance limits, and target-page size are defined in
+`UPGRADER_CONFIG` in `server.mjs`; upgrades validate the user's inventory and
+balance and apply the result in a SQLite transaction. Repeated requests use an
+idempotency key so a network retry cannot charge the same bet twice.
+
 Administrators can temporarily enable **Технический режим** from the admin
 panel. Regular users see a maintenance screen and cannot use platform actions;
 administrators retain access to disable the mode.
