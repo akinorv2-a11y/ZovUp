@@ -403,26 +403,58 @@ function updateChance() {
 function upgraderWheel() {
   updateChance();
   const chance = state.chance || 0;
-  const arcWidth = wheelArcWidth(chance);
-  const arcRotate = 90 - arcWidth / 2;
+  const arcWidth = chance > 0 ? Math.max(3, Math.min(chance, 95) * 3.6) : 0;
   const ticks = Array.from({length:72},(_,index) => {
     const major = index % 6 === 0;
-    return `<line x1="150" y1="${major?6:12}" x2="150" y2="20" transform="rotate(${index*5} 150 150)" class="${major?'wheel-tick major':'wheel-tick'}"/>`;
+    const r1 = major ? 176 : 181;
+    return `<line x1="200" y1="${200-r1}" x2="200" y2="10" transform="rotate(${index*5} 200 200)" class="${major?'wheel-tick major':'wheel-tick'}"/>`;
   }).join('');
   const outcomeClass = state.upgradeOutcome ? ` ${state.upgradeOutcome}` : '';
   const label = state.upgradeOutcome === 'success' ? 'ПОБЕДА' : state.upgradeOutcome === 'failure' ? 'ПРОИГРЫШ' : 'ШАНС';
+  const parts = wheelChanceParts(chance);
+  const thinSpace = String.fromCharCode(8201);
   return `<div class="upgrader-wheel-wrap">
     <div class="chance-wheel${state.upgradeRolling?' spinning':''}${outcomeClass}${chance<=0&&!state.upgradeRolling?' is-idle':''}">
       <div class="wheel-scale">
-        <svg class="wheel-svg" viewBox="0 0 300 300" aria-label="Шанс улучшения ${formatWheelChance(chance)}">
-          <defs><linearGradient id="upgradeWheelGold" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#f5c542"/><stop offset="1" stop-color="#ffb800"/></linearGradient></defs>
-          <circle class="wheel-track" cx="150" cy="150" r="116" pathLength="360"/>
-          <circle class="wheel-success" cx="150" cy="150" r="116" pathLength="360" style="stroke-dasharray:${arcWidth} ${360-arcWidth};transform:rotate(${arcRotate}deg)"/>
+        <svg class="wheel-svg" viewBox="0 0 400 400" aria-label="Шанс улучшения ${formatWheelChance(chance)}">
+          <defs>
+            <radialGradient id="wheelGlowGrad" cx="50%" cy="50%" r="50%">
+              <stop offset="0" stop-color="#5b6cff" stop-opacity="0.18"/>
+              <stop offset="1" stop-color="#5b6cff" stop-opacity="0"/>
+            </radialGradient>
+            <radialGradient id="wheelInnerGrad" cx="50%" cy="50%" r="50%">
+              <stop offset="0" stop-color="#141936"/>
+              <stop offset="1" stop-color="#0c1022"/>
+            </radialGradient>
+            <linearGradient id="wheelArcGold" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="#ffd34d"/>
+              <stop offset="1" stop-color="#ffb000"/>
+            </linearGradient>
+            <linearGradient id="wheelTailGold" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="#f5c542" stop-opacity="0"/>
+              <stop offset="1" stop-color="#f5c542" stop-opacity="0.35"/>
+            </linearGradient>
+            <filter id="wheelArcGlow" x="-20%" y="-20%" width="140%" height="140%">
+              <feGaussianBlur in="SourceAlpha" stdDeviation="5" result="blur"/>
+              <feFlood flood-color="#f5c542" flood-opacity="0.6" result="color"/>
+              <feComposite in="color" in2="blur" operator="in" result="glow"/>
+              <feMerge><feMergeNode in="glow"/><feMergeNode in="SourceGraphic"/></feMerge>
+            </filter>
+          </defs>
+          <circle cx="200" cy="200" r="190" fill="url(#wheelGlowGrad)"/>
           <g>${ticks}</g>
-          <g class="wheel-pointer" id="wheelPointer" style="transform:rotate(${state.pointerRotation||0}deg)"><path d="M150 20 L160 44 L140 44 Z" fill="#f5c542" stroke="#ffb800" stroke-width="2" stroke-linejoin="round"/></g>
+          <circle class="wheel-track" cx="200" cy="200" r="150" fill="none" stroke="#222845" stroke-width="18"/>
+          <circle cx="200" cy="200" r="150" fill="none" stroke="rgba(255,255,255,0.05)" stroke-width="1"/>
+          <circle cx="200" cy="200" r="128" fill="url(#wheelInnerGrad)" stroke="rgba(255,255,255,0.06)" stroke-width="1"/>
+          <path class="wheel-success" d="${arcWidth ? wheelArcPath(arcWidth) : ''}" data-arc-width="${arcWidth}" fill="none" stroke="url(#wheelArcGold)" stroke-width="18" stroke-linecap="round" filter="url(#wheelArcGlow)"/>
+          <g class="wheel-pointer" id="wheelPointer" style="transform:rotate(${state.pointerRotation||0}deg)">
+            <path class="wheel-tail" d="M200 200 L70.1 125 A150 150 0 0 1 200 50 Z" fill="url(#wheelTailGold)"/>
+            <path d="M200 36 L190 58 L210 58 Z" fill="#ffc21a" stroke="#ffb800" stroke-width="1.5" stroke-linejoin="round"/>
+          </g>
+          <text class="wheel-number${chance<=0?' is-zero':''}" id="wheelChance" x="200" y="196" text-anchor="middle" dominant-baseline="central" font-size="${parts.size}">${parts.number}<tspan class="wheel-percent" font-size="28">${thinSpace}%</tspan></text>
+          <text class="wheel-caption${chance<=0?' is-zero':''}" x="201.5" y="236" text-anchor="middle">${escapeHtml(label)}</text>
         </svg>
       </div>
-      <div class="wheel-core"><div><strong id="wheelChance">${formatWheelChance(chance)}</strong><span>${label}</span></div></div>
     </div>
   </div>`;
 }
@@ -433,6 +465,57 @@ function wheelArcWidth(chance) {
 
 function formatWheelChance(chance) {
   return chance>0?`${Number(chance).toFixed(2).replace('.',',')} %`:'0 %';
+}
+
+function wheelChanceParts(chance) {
+  const number = chance > 0 ? Number(chance).toFixed(2).replace('.', ',') : '0';
+  const visible = `${number} %`;
+  const size = visible.length > 7 ? 34 : visible.length > 6 ? 40 : 46;
+  return {number, size};
+}
+
+function wheelArcPath(arcWidth) {
+  const point = angle => ({
+    x: (200 + 150 * Math.sin(angle * Math.PI / 180)).toFixed(2),
+    y: (200 - 150 * Math.cos(angle * Math.PI / 180)).toFixed(2)
+  });
+  const start = point(180 - arcWidth / 2);
+  const end = point(180 + arcWidth / 2);
+  const largeArc = arcWidth > 180 ? 1 : 0;
+  return `M ${start.x} ${start.y} A 150 150 0 ${largeArc} 1 ${end.x} ${end.y}`;
+}
+
+function animateWheelArc(pathEl, chance) {
+  if (!pathEl) return;
+  const targetArc = chance > 0 ? Math.max(UPGRADE_WHEEL_CONFIG.minArcDegrees, Math.min(chance, 95) * 3.6) : 0;
+  if (targetArc <= 0) {
+    if (pathEl._arcRaf) cancelAnimationFrame(pathEl._arcRaf);
+    pathEl._arcRaf = null;
+    pathEl.setAttribute('d', '');
+    pathEl.dataset.arcWidth = '0';
+    return;
+  }
+  const from = Number(pathEl.dataset.arcWidth || 0);
+  if (from === targetArc) { pathEl.setAttribute('d', wheelArcPath(targetArc)); return; }
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const duration = reducedMotion ? 0 : 350;
+  if (pathEl._arcRaf) cancelAnimationFrame(pathEl._arcRaf);
+  const startedAt = performance.now();
+  const step = now => {
+    const t = duration ? Math.min(1, (now - startedAt) / duration) : 1;
+    const eased = 1 - Math.pow(1 - t, 3);
+    const current = from + (targetArc - from) * eased;
+    pathEl.setAttribute('d', wheelArcPath(current));
+    pathEl.dataset.arcWidth = current.toFixed(2);
+    if (t < 1) {
+      pathEl._arcRaf = requestAnimationFrame(step);
+    } else {
+      pathEl._arcRaf = null;
+      pathEl.dataset.arcWidth = String(targetArc);
+      pathEl.setAttribute('d', wheelArcPath(targetArc));
+    }
+  };
+  pathEl._arcRaf = requestAnimationFrame(step);
 }
 
 function upgraderBet() {
@@ -1005,17 +1088,20 @@ function refreshUpgraderControls() {
   if(balanceLabel)balanceLabel.textContent=formatPrice(state.upgradeBalance);
   $$('.upgrader-bet-total').forEach(element=>element.textContent=formatPrice(stake));
   const chanceLabel=$('#wheelChance');
-  if(chanceLabel)chanceLabel.textContent=formatWheelChance(chance);
+  if(chanceLabel){
+    const parts=wheelChanceParts(chance);
+    chanceLabel.setAttribute('font-size',parts.size);
+    if(chanceLabel.firstChild)chanceLabel.firstChild.textContent=parts.number;
+    chanceLabel.classList.toggle('is-zero',chance<=0);
+    const caption=$('.wheel-caption');
+    if(caption)caption.classList.toggle('is-zero',chance<=0);
+  }
   const wheel=$('.chance-wheel');
   if(wheel)wheel.classList.toggle('is-idle',chance<=0);
   const svg=$('.wheel-svg');
   if(svg)svg.setAttribute('aria-label',`Шанс улучшения ${formatWheelChance(chance)}`);
   const arc=$('.wheel-success');
-  if(arc){
-    const arcWidth=wheelArcWidth(chance);
-    arc.style.strokeDasharray=`${arcWidth} ${360-arcWidth}`;
-    arc.style.transform=`rotate(${180-arcWidth/2-90}deg)`;
-  }
+  if(arc)animateWheelArc(arc,chance);
   const button=$('.preview-btn');
   if(button){
     const eligible=stake>0&&targetIsEnabled(target)&&target?.value>stake&&state.upgradeBalance<=state.balance;
