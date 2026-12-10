@@ -1463,6 +1463,80 @@ persist = function() {
   return __origPersist();
 };
 
+const __origAdminPage = adminPage;
+const ADMIN_GIFT_COLLECTIONS = [
+  ['algorithmcup','Algorithm Cups'],['artisanbrick','Artisan Bricks'],['astralshard','Astral Shards'],['bdaycandle','B-Day Candles'],['berrybox','Berry Boxes'],['bigyear','Big Years'],['blingbinky','Bling Binkies'],['bondedring','Bonded Rings'],['bowtie','Bow Ties'],['bunnymuffin','Bunny Muffins'],
+  ['candycane','Candy Canes'],['chillflame','Chill Flames'],['cloverpin','Clover Pins'],['cookieheart','Cookie Hearts'],['crystalball','Crystal Balls'],['cupidcharm','Cupid Charms'],['deskcalendar','Desk Calendars'],['diamondring','Diamond Rings'],['durovscap','Durov’s Caps'],['durovsglasses','Durov’s Glasses'],
+  ['easteregg','Easter Eggs'],['electricskull','Electric Skulls'],['eternalcandle','Eternal Candles'],['eternalrose','Eternal Roses'],['evileye','Evil Eyes'],['faithamulet','Faith Amulets'],['finepen','Fine Pens'],['flyingbroom','Flying Brooms'],['freshsocks','Fresh Socks'],['gemsignet','Gem Signets'],
+  ['genielamp','Genie Lamps'],['gingercookie','Ginger Cookies'],['hangingstar','Hanging Stars'],['happybrownie','Happy Brownies'],['heartlocket','Heart Lockets'],['heroichelmet','Heroic Helmets'],['hexpot','Hex Pots'],['hoarsehorse','Hoarse Horses'],['holidaydrink','Holiday Drinks'],['homemadecake','Homemade Cakes'],
+  ['hypnolollipop','Hypno Lollipops'],['icecream','Ice Creams'],['inputkey','Input Keys'],['instantramen','Instant Ramens'],['intelligencecup','Intelligence Cups'],['iongem','Ion Gems'],['ionicdryer','Ionic Dryers'],['jackinthebox','Jacks-in-the-Box'],['jellybunny','Jelly Bunnies'],['jesterhat','Jester Hats'],
+  ['jinglebells','Jingle Bells'],['jollychimp','Jolly Chimps'],['joyfulbundle','Joyful Bundles'],['khabibspapakha','Khabib’s Papakhas'],['kissedfrog','Kissed Frogs'],['libertyfigure','Liberty Figures'],['lightsword','Light Swords'],['lolpop','Lol Pops'],['lootbag','Loot Bags'],['lovecandle','Love Candles'],
+  ['lovepotion','Love Potions'],['lowrider','Low Riders'],['luckylocket','Lucky Lockets'],['lunarsnake','Lunar Snakes'],['lushbouquet','Lush Bouquets'],['madpumpkin','Mad Pumpkins'],['magicpotion','Magic Potions'],['mightyarm','Mighty Arms'],['minioscar','Mini Oscars'],['miragelamp','Mirage Lamps'],
+  ['moneypot','Money Pots'],['moodpack','Mood Packs'],['moonpendant','Moon Pendants'],['moussecake','Mousse Cakes'],['mythmask','Myth Masks'],['nailbracelet','Nail Bracelets'],['nekohelmet','Neko Helmets'],['partysparkler','Party Sparklers'],['perfumebottle','Perfume Bottles'],['petsnake','Pet Snakes'],
+  ['plushpepe','Plush Pepes'],['poolfloat','Pool Floats'],['preciouspeach','Precious Peaches'],['prettyposy','Pretty Posies'],['rarebird','Rare Birds'],['recordplayer','Record Players'],['resistancedog','Resistance Dogs'],['restlessjar','Restless Jars'],['sakuraflower','Sakura Flowers'],['santahat','Santa Hats'],
+  ['scaredcat','Scared Cats'],['sharptongue','Sharp Tongues'],['signetring','Signet Rings'],['skullflower','Skull Flowers'],['skystilettos','Sky Stilettos'],['sleighbell','Sleigh Bells'],['snakebox','Snake Boxes'],['snoopcigar','Snoop Cigars'],['snoopdogg','Snoop Doggs'],['snowglobe','Snow Globes'],
+  ['snowmittens','Snow Mittens'],['spicedwine','Spiced Wines'],['springbasket','Spring Baskets'],['spyagaric','Spy Agarics'],['starnotepad','Star Notepads'],['stellarrocket','Stellar Rockets'],['surgeboard','Surge Boards'],['swagbag','Swag Bags'],['swisswatch','Swiss Watches'],['tamagadget','Tama Gadgets'],
+  ['timelessbook','Timeless Books'],['tophat','Top Hats'],['toybear','Toy Bears'],['trappedheart','Trapped Hearts'],['ufcstrike','UFC Strikes'],['valentinebox','Valentine Boxes'],['vicecream','Vice Creams'],['victorymedal','Victory Medals'],['vintagecigar','Vintage Cigars'],['voodoodoll','Voodoo Dolls'],
+  ['westsidesign','Westside Signs'],['whipcupcake','Whip Cupcakes'],['winterwreath','Winter Wreaths'],['witchhat','Witch Hats'],['xmasstocking','Xmas Stockings']
+];
+const ADMIN_SNOOP_MODELS = ['Iconic Dude','Black Diamond','Emerald','King Ruby','Club Dawg','Cold Topaz','Silver','Chrome','Groove Pup','Super Bowl','Beanie','Green Light','Huggy Bear','Fish Hat','Chill Homie','Peach Mode','Olympics','Black Gold','Double G','Barks Lightyear','Team USA','Sapphire','Purple Hoodie','Funky Homie','Long Beach','Shower Cap','Woofee','Barks A Locks','Bollywood','Label Lord','Old School','Streetwise','Bow Wizzle','Blonde','AI Dogg','Yap Yap','Chow Wow','Y2K Skin','Captain Mack','Afro Disco','Retro Vibe','Dapper Doggo','Backspin','Doberman','Red Fur Coat','Goldizzle','Horseman','Plastic Beach','Doggfather','King Snoop'];
+const ADMIN_PEPE_MODELS = ['Spectrum','Eggplant','Hue Jester','Polka Dots','Cold Heart','Aqua Plush','Gummy Frog','Poison Dart','Yellow Hug','Pumpkin','Tropical','Pepemint','Red Menace','Pink Galaxy','Amalgam','Birmingham','Red Pepple','Sunset','Stripes','Yellow Purp','Barcelona','Princess','Two Face','Pepe La Rana','Emo Boi','Hothead','Christmas','Milano','Pink Latex','Toading...','X-Ray','Kung Fu Pepe','Marble','Frozen','Santa Pepe','Bavaria','Sketchy','Midas Pepe','Donatello','Ninja Mike','Puppy Pug','Raphael','Steel Frog','Gucci Leap','Magnate','Emerald Plush','Fifty Shades','Leonardo','Louis Vuittoad','Cozy Galaxy'];
+
+function adminGiftCatalogHtml() {
+  const gifts = Array.isArray(state.gifts) ? state.gifts : [];
+  const custom = gifts.filter(gift => gift && (gift.custom || gift.isCustom || gift.model || gift.pattern || gift.backdrop || gift.animation || gift.tgs || gift.documentId || gift.type === 'custom' || gift.kind === 'custom'));
+  const customSource = custom.length ? custom : gifts;
+  const customCards = customSource.map(gift => {
+    const search = [gift.id, gift.name, gift.model, gift.pattern, gift.backdrop, gift.rarity].filter(Boolean).join(' ').toLowerCase();
+    const attrs = [gift.model ? `Модель: ${gift.model}` : '', gift.pattern ? `Узор: ${gift.pattern}` : '', gift.backdrop ? `Фон: ${gift.backdrop}` : ''].filter(Boolean).join(' · ');
+    return `<article class="admin-gift-card" data-search="${escapeHtml(search)}"><div class="admin-gift-visual">${giftVisual(gift, 64)}</div><div class="admin-gift-meta"><b>${escapeHtml(gift.name || gift.id)}</b>${attrs ? `<small>${escapeHtml(attrs)}</small>` : ''}<small>${escapeHtml(gift.id)} · ${formatPrice(gift.value || 0)}${gift.rarity ? ` · ${escapeHtml(gift.rarity)}` : ''}</small></div></article>`;
+  }).join('');
+  const customTitle = custom.length ? 'Кастомные подарки в приложении' : 'Подарки в приложении';
+  const collectionCards = ADMIN_GIFT_COLLECTIONS.map(([slug, name]) => {
+    const alias = slug === 'snoopdogg' ? ' snoop dogg' : slug === 'plushpepe' ? ' plush pepe pepe frog' : '';
+    return `<a class="admin-collection-card" href="https://fragment.com/gifts/${slug}" target="_blank" rel="noopener noreferrer" data-search="${slug} ${name.toLowerCase()}${alias}"><img loading="lazy" src="https://fragment.com/file/gifts/${slug}/thumb.webp" alt="${escapeHtml(name)}"><span>${escapeHtml(name)}</span><small>${slug}</small></a>`;
+  }).join('');
+  const modelChip = (label, collection) => `<a class="admin-model-chip" href="https://fragment.com/gifts/${collection}" target="_blank" rel="noopener noreferrer" data-search="${collection} ${label.toLowerCase()} model">${escapeHtml(label)}</a>`;
+  return `<section class="admin-gift-catalog">
+    <div class="admin-gift-catalog-head"><h2>Каталог кастомных подарков</h2><p>Все коллекции, модели и узоры Telegram-подарков. Клик по коллекции открывает её страницу на Fragment — там полный список моделей, узоров и фонов с картинками.</p></div>
+    <input class="admin-gift-search" type="search" placeholder="Поиск: snoop, pepe, iconic dude, spectrum…" oninput="filterAdminGiftCatalog(this.value)">
+    <div class="admin-gift-count" id="adminGiftCount"></div>
+    <h3>${customTitle} (${customSource.length})</h3>
+    <div class="admin-gift-grid">${customCards || '<p class="admin-gift-empty">Подарки не найдены</p>'}</div>
+    <h3>Модели Snoop Dogg (50)</h3>
+    <div class="admin-model-chips">${ADMIN_SNOOP_MODELS.map(model => modelChip(model, 'snoopdogg')).join('')}</div>
+    <h3>Модели Plush Pepe (50)</h3>
+    <div class="admin-model-chips">${ADMIN_PEPE_MODELS.map(model => modelChip(model, 'plushpepe')).join('')}</div>
+    <h3>Все коллекции Fragment (125)</h3>
+    <div class="admin-collection-grid">${collectionCards}</div>
+  </section>`;
+}
+
+function filterAdminGiftCatalog(value) {
+  const query = String(value || '').trim().toLowerCase();
+  let visible = 0;
+  document.querySelectorAll('.admin-gift-catalog [data-search]').forEach(element => {
+    const show = !query || element.dataset.search.includes(query);
+    element.style.display = show ? '' : 'none';
+    if (show) visible += 1;
+  });
+  const counter = $('#adminGiftCount');
+  if (counter) counter.textContent = query ? `Найдено: ${visible}` : '';
+}
+
+adminPage = function() {
+  const html = __origAdminPage();
+  if (typeof html !== 'string') {
+    setTimeout(() => {
+      const main = document.querySelector('main.main') || document.querySelector('main');
+      if (main && !main.querySelector('.admin-gift-catalog')) main.insertAdjacentHTML('beforeend', adminGiftCatalogHtml());
+    }, 0);
+    return html;
+  }
+  const section = adminGiftCatalogHtml();
+  return html.includes('</main>') ? html.replace(/<\/main>\s*$/, `${section}</main>`) : html + section;
+};
+
 function openSelector(kind) {
   const isSource = kind === 'source';
   const backdrop = document.createElement('div');
@@ -1787,7 +1861,7 @@ async function toggleMaintenanceMode() {
   }
 }
 
-function adminPage() {
+function adminPage () {
   return `<main class="main page-enter"><div class="page-title"><div><h1>Админ-панель</h1><p>Управление платформой, аккаунтами и кейсами</p></div></div>
   <section class="profile-card maintenance-admin-card"><div class="maintenance-admin-copy"><span class="maintenance-admin-eyebrow">ДОСТУПНО АДМИНИСТРАТОРАМ</span><h2>Технический режим</h2><p>Временно закройте платформу для пользователей. Администраторы смогут продолжить работу.</p><span class="maintenance-status ${state.maintenanceMode?'is-on':''}"><i></i>${state.maintenanceMode?'Техрежим включён':'Платформа работает'}</span></div><button type="button" class="maintenance-toggle ${state.maintenanceMode?'is-on':''}" role="switch" aria-checked="${state.maintenanceMode}" aria-label="${state.maintenanceMode?'Выключить':'Включить'} технический режим" ${state.maintenanceSaving?'disabled':''} onclick="toggleMaintenanceMode()"><span></span></button></section>
   <section class="profile-card"><h2 style="font-size:17px">Основные настройки</h2><div class="tools three"><div><label>Онлайн</label><input class="search" id="adminOnline" type="number" min="0" value="${state.online}"></div><div><label>Ежедневный бонус ★</label><input class="search" id="adminDailyAmount" type="number" min="0" value="${state.bonuses.dailyAmount}"></div><div><label>Таймер часов</label><input class="search" id="adminDailyHours" type="number" min="1" value="${state.bonuses.dailyCooldownHours}"></div></div><div class="tools" style="grid-template-columns:1fr 1fr;margin-top:10px"><div><label>Бонус активности ★</label><input class="search" id="adminActivityAmount" type="number" min="0" value="${state.bonuses.activityAmount}"></div><div><label>Бонус приглашения ★</label><input class="search" id="adminInviteAmount" type="number" min="0" value="${state.bonuses.inviteAmount}"></div></div><button class="primary" style="margin-top:14px" onclick="saveAdminSettings()">Сохранить настройки</button></section>
